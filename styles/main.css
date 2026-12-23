@@ -818,26 +818,72 @@ select.ui-select {
   .title-card {
     padding: 14px;
   }
+  .top-bar {
+    padding: 4px 6px;
+    gap: 4px;
+  }
+  .stat-chip {
+    padding: 3px 6px;
+    font-size: 11px;
+  }
+  .btn-sm {
+    padding: 4px 7px;
+    font-size: 11px;
+    min-height: 28px;
+  }
   .field-hud-left {
     flex-direction: row;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     width: auto;
     max-width: calc(100vw - 16px);
     align-items: flex-start;
   }
   .field-hud-left .hud-box {
-    max-width: 265px;
+    max-width: 248px;
     padding: 6px 8px;
     font-size: 11px;
   }
   .joystick-base {
-    width: 100px;
-    height: 100px;
+    width: 98px;
+    height: 98px;
+  }
+  .battle-moba-right {
+    width: 176px;
+    height: 170px;
+  }
+  .moba-attack {
+    width: 70px;
+    height: 70px;
+  }
+  .moba-skill-1, .moba-skill-2, .moba-skill-3 {
+    width: 52px;
+    height: 52px;
   }
   .log-box {
-    width: min(300px, 50vw);
+    width: min(260px, 50vw);
     max-height: 56px;
     font-size: 10.5px;
     padding: 5px 8px;
   }
+  .toast-container {
+    top: 114px;
+    right: 8px;
+  }
+}
+
+.battle-event-banner {
+  position: absolute;
+  top: 116px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(120, 22, 54, 0.92);
+  border: 1px solid #ff99b8;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  z-index: 24;
+  pointer-events: none;
+  box-shadow: var(--shadow);
 }

@@ -23,6 +23,11 @@ export class BattleRenderer {
   }
 
   render(ctx, viewW, viewH, battle, dt) {
+    // On narrow portrait screens, gently zoom out so both ally & enemy lines stay visible
+    const zoom = viewW < 520 ? 0.72 : 1.0;
+    const effW = viewW / zoom;
+    const effH = viewH / zoom;
+
     // Camera smoothly tracks protagonist (if alive) or frontline average
     let focusX = TUNING.battle.arenaWidth * 0.5;
     let focusY = TUNING.battle.arenaHeight * 0.5;
@@ -47,10 +52,10 @@ export class BattleRenderer {
       }
     }
 
-    const maxCamX = Math.max(0, TUNING.battle.arenaWidth - viewW);
-    const maxCamY = Math.max(0, TUNING.battle.arenaHeight - viewH);
-    const targetCamX = Math.max(0, Math.min(maxCamX, focusX - viewW / 2));
-    const targetCamY = Math.max(0, Math.min(maxCamY, focusY - viewH / 2));
+    const maxCamX = Math.max(0, TUNING.battle.arenaWidth - effW);
+    const maxCamY = Math.max(0, TUNING.battle.arenaHeight - effH);
+    const targetCamX = Math.max(0, Math.min(maxCamX, focusX - effW / 2));
+    const targetCamY = Math.max(0, Math.min(maxCamY, focusY - effH / 2));
     this.camera.x += (targetCamX - this.camera.x) * Math.min(1, dt * 4.5);
     this.camera.y += (targetCamY - this.camera.y) * Math.min(1, dt * 4.5);
 
@@ -60,6 +65,7 @@ export class BattleRenderer {
     ctx.save();
     ctx.fillStyle = '#3d6338';
     ctx.fillRect(0, 0, viewW, viewH);
+    if (zoom !== 1.0) ctx.scale(zoom, zoom);
     ctx.translate(-Math.round(this.camera.x) + shakeX, -Math.round(this.camera.y) + shakeY);
 
     this._drawGround(ctx);

@@ -55,8 +55,11 @@ export function mountBattleScreen(root, app) {
           <button type="button" class="btn btn-sm btn-ghost" data-order="attack" id="ord-attack">攻めろ</button>
           <button type="button" class="btn btn-sm btn-ghost" data-order="defend" id="ord-defend">守れ</button>
           <button type="button" class="btn btn-sm btn-secondary btn-active" id="btn-toggle-auto">主人公オート: ON</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-battle-help">?</button>
           <button type="button" class="btn btn-sm btn-danger" id="btn-retreat">撤退</button>
         </div>
+
+        <div class="battle-event-banner hidden" id="battle-event-banner"></div>
 
         <!-- Mobile Legends Style Left Virtual Joystick -->
         <div class="battle-moba-left">
@@ -131,6 +134,12 @@ export function mountBattleScreen(root, app) {
     battle.autoProtagonist = !battle.autoProtagonist;
     autoBtn.textContent = `主人公オート: ${battle.autoProtagonist ? 'ON' : 'OFF'}`;
     autoBtn.classList.toggle('btn-active', battle.autoProtagonist);
+  });
+
+  // Help button
+  root.querySelector('#btn-battle-help').addEventListener('click', () => {
+    app.sfx.click();
+    app.openHelpModal();
   });
 
   // Retreat button
@@ -270,6 +279,9 @@ export function mountBattleScreen(root, app) {
   const btnCleave = root.querySelector('#btn-skill-cleave');
   const btnDash = root.querySelector('#btn-skill-dash');
   const btnRally = root.querySelector('#btn-skill-rally');
+  const eventBanner = root.querySelector('#battle-event-banner');
+  let shownDefects = 0;
+  let bannerTimer = 0;
 
   const tick = (now) => {
     const dt = Math.min(0.08, (now - lastTs) / 1000);
@@ -277,6 +289,18 @@ export function mountBattleScreen(root, app) {
 
     stepBattleSim(battle, dt);
     renderer.render(ctx, viewW, viewH, battle, dt);
+
+    if (battle.defectedGenerals.length > shownDefects) {
+      const latest = battle.defectedGenerals[battle.defectedGenerals.length - 1];
+      shownDefects = battle.defectedGenerals.length;
+      eventBanner.textContent = `【寝返り発生】${latest.name} が ${latest.toSide === 'ally' ? '味方（青輪郭）' : '敵（赤輪郭）'} へ寝返った！`;
+      eventBanner.classList.remove('hidden');
+      bannerTimer = 3.2;
+    }
+    if (bannerTimer > 0) {
+      bannerTimer -= dt;
+      if (bannerTimer <= 0) eventBanner.classList.add('hidden');
+    }
 
     // Sound triggers
     for (const ev of battle.soundEvents) {
