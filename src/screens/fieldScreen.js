@@ -149,6 +149,7 @@ export function mountFieldScreen(root, app) {
       allySquadId: state.selectedSquadId,
       enemySquadId: enemySq ? enemySq.id : 'sq_crimson_1',
       isMock: true,
+      fillFull55: true,
     };
     app.navigate('battle');
   });

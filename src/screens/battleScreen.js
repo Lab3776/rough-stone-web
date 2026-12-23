@@ -1,45 +1,360 @@
 // ============================================================================
-// Screen: Battle Screen (Req 3 contact transition bridge — full 55v55 in Req 4)
+// Screen: Real-Time 55 vs 55 Battle Screen
+// Dragon Force mass melee + Mobile Legends (モバレ) Left Stick / Right Skills.
 // ============================================================================
 
+import { TUNING } from '../config/tuning.js';
+import { createBattleInstance, stepBattleSim, forceFinishBattle } from '../sim/battleSim.js';
+import { BattleRenderer } from '../render/battleRenderer.js';
 import { applyFieldKnockback } from '../sim/fieldSim.js';
 
 export function mountBattleScreen(root, app) {
   const { state } = app;
-  const b = state.activeBattle || {
+  const meta = state.activeBattle || {
     allySquadId: state.selectedSquadId,
-    enemySquadId: 'sq_crimson_1',
+    enemySquadId: Object.values(state.squads).find((s) => s.factionId !== state.playerFactionId)?.id || 'sq_crimson_1',
     isMock: true,
+    fillFull55: true,
   };
-  const ally = state.squads[b.allySquadId];
-  const enemy = state.squads[b.enemySquadId];
+
+  const battle = createBattleInstance(state, meta.allySquadId, meta.enemySquadId, {
+    isMock: meta.isMock,
+    fillFull55: meta.fillFull55,
+  });
+  // Attach for read-only inspection / FPS verification
+  app.activeBattleSim = battle;
+
+  const renderer = new BattleRenderer(app.atlas);
 
   root.innerHTML = `
     <section class="panel-screen" data-screen="battle">
-      <header class="top-bar">
-        <div class="top-bar-group">
-          <button type="button" class="btn btn-sm btn-primary" id="btn-back-field">← フィールドへ戻る</button>
-          <span class="stat-chip">合戦: <strong>${ally?.name || '味方'}</strong> vs <strong>${enemy?.name || '敵'}</strong></span>
+      <div class="canvas-stage" id="battle-stage">
+        <canvas id="battle-canvas" class="main-canvas"></canvas>
+
+        <!-- Top Center Score + Push Gauge + Timer -->
+        <div class="battle-top-hud">
+          <div class="battle-score-row">
+            <span style="color:#69bfff;" id="battle-ally-count">味方: 0</span>
+            <span id="battle-timer" style="color:#ffe28a;">60秒</span>
+            <span style="color:#ff7e8a;" id="battle-enemy-count">敵: 0</span>
+          </div>
+          <div class="push-bar" title="押し込みゲージ（左下→右上）">
+            <div class="push-bar-fill" id="battle-push-fill" style="width:50%;"></div>
+            <div class="push-bar-center"></div>
+          </div>
+          <div style="display:flex;justify-content:space-between;font-size:11px;color:#b6c7e2;">
+            <span>← 味方（左下・青輪郭）</span>
+            <span id="battle-fps-readout">FPS: --</span>
+            <span>敵（右上・赤輪郭） →</span>
+          </div>
         </div>
-      </header>
-      <div class="panel-body">
-        <div class="card">
-          <h2>敵部隊と接触し合戦へ遷移しました</h2>
-          <p class="muted">
-            味方: ${ally?.name || '-'} ／ 敵: ${enemy?.name || '-'}<br>
-            次の要求4で55対55リアルタイム合戦・左下→右上進軍・三すくみ・モバレ式操作を実装します。
-          </p>
+
+        <!-- Tactical Orders (SPEC §2: おまかせ / 攻めろ / 守れ ONLY) + Auto Toggle + Retreat -->
+        <div class="battle-orders-bar">
+          <button type="button" class="btn btn-sm btn-ghost btn-active" data-order="auto" id="ord-auto">おまかせ</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-order="attack" id="ord-attack">攻めろ</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-order="defend" id="ord-defend">守れ</button>
+          <button type="button" class="btn btn-sm btn-secondary btn-active" id="btn-toggle-auto">主人公オート: ON</button>
+          <button type="button" class="btn btn-sm btn-danger" id="btn-retreat">撤退</button>
+        </div>
+
+        <!-- Mobile Legends Style Left Virtual Joystick -->
+        <div class="battle-moba-left">
+          <div class="joystick-base" id="moba-joystick" aria-label="主人公移動スティック">
+            <div class="joystick-knob" id="moba-knob"></div>
+          </div>
+        </div>
+
+        <!-- Mobile Legends Style Right Normal Attack + 3 Skills (No Shop) -->
+        <div class="battle-moba-right">
+          <button type="button" class="moba-btn moba-attack" id="btn-moba-attack">攻撃</button>
+          <button type="button" class="moba-btn moba-skill-1" id="btn-skill-cleave">
+            <span>薙</span>
+            <span class="moba-cd-text" id="cd-cleave">薙ぎ</span>
+          </button>
+          <button type="button" class="moba-btn moba-skill-2" id="btn-skill-dash">
+            <span>突</span>
+            <span class="moba-cd-text" id="cd-dash">突貫</span>
+          </button>
+          <button type="button" class="moba-btn moba-skill-3" id="btn-skill-rally">
+            <span>鼓</span>
+            <span class="moba-cd-text" id="cd-rally">鼓舞</span>
+          </button>
+        </div>
+
+        <!-- Battle Result Overlay -->
+        <div class="modal-backdrop hidden" id="battle-result-modal">
+          <div class="modal-card">
+            <h2 id="battle-result-title">合戦終了</h2>
+            <div id="battle-result-body" class="muted" style="font-size:13.5px;line-height:1.6;"></div>
+            <div class="modal-actions-row">
+              <button type="button" class="btn btn-primary" id="btn-battle-finish">結果を受け入れてフィールドへ戻る</button>
+            </div>
+          </div>
         </div>
       </div>
     </section>
   `;
 
-  root.querySelector('#btn-back-field').addEventListener('click', () => {
-    if (ally && enemy && !b.isMock) {
-      applyFieldKnockback(ally, enemy, 0.2);
-    }
-    state.activeBattle = null;
-    app.navigate('field');
+  const stage = root.querySelector('#battle-stage');
+  const canvas = root.querySelector('#battle-canvas');
+  const ctx = canvas.getContext('2d');
+
+  let viewW = 900;
+  let viewH = 540;
+  const resize = () => {
+    const rect = stage.getBoundingClientRect();
+    viewW = Math.max(320, Math.floor(rect.width));
+    viewH = Math.max(240, Math.floor(rect.height));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.floor(viewW * dpr);
+    canvas.height = Math.floor(viewH * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  };
+  resize();
+  window.addEventListener('resize', resize);
+
+  // Order buttons
+  const orderBtns = root.querySelectorAll('[data-order]');
+  orderBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      app.sfx.click();
+      battle.order = btn.dataset.order;
+      orderBtns.forEach((b) => b.classList.toggle('btn-active', b === btn));
+    });
   });
-  return () => {};
+
+  // Auto toggle
+  const autoBtn = root.querySelector('#btn-toggle-auto');
+  autoBtn.addEventListener('click', () => {
+    app.sfx.click();
+    battle.autoProtagonist = !battle.autoProtagonist;
+    autoBtn.textContent = `主人公オート: ${battle.autoProtagonist ? 'ON' : 'OFF'}`;
+    autoBtn.classList.toggle('btn-active', battle.autoProtagonist);
+  });
+
+  // Retreat button
+  root.querySelector('#btn-retreat').addEventListener('click', () => {
+    app.sfx.click();
+    forceFinishBattle(battle, 'retreat');
+  });
+
+  // MOBA Virtual Joystick (works with both real mouse drag and real touch drag!)
+  const joyBase = root.querySelector('#moba-joystick');
+  const joyKnob = root.querySelector('#moba-knob');
+  let joyPointerId = null;
+
+  const updateJoystick = (clientX, clientY) => {
+    const rect = joyBase.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const maxR = rect.width * 0.38;
+    const dx = clientX - cx;
+    const dy = clientY - cy;
+    const d = Math.hypot(dx, dy);
+    const clamped = Math.min(d, maxR);
+    const nx = d > 0.01 ? dx / d : 0;
+    const ny = d > 0.01 ? dy / d : 0;
+    joyKnob.style.transform = `translate(${nx * clamped}px, ${ny * clamped}px)`;
+    battle.input.moveX = (nx * clamped) / maxR;
+    battle.input.moveY = (ny * clamped) / maxR;
+  };
+
+  const resetJoystick = () => {
+    joyPointerId = null;
+    joyKnob.style.transform = 'translate(0px, 0px)';
+    battle.input.moveX = 0;
+    battle.input.moveY = 0;
+  };
+
+  joyBase.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    joyPointerId = e.pointerId;
+    try { joyBase.setPointerCapture(e.pointerId); } catch {}
+    updateJoystick(e.clientX, e.clientY);
+  });
+  joyBase.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== joyPointerId) return;
+    updateJoystick(e.clientX, e.clientY);
+  });
+  joyBase.addEventListener('pointerup', (e) => {
+    if (e.pointerId === joyPointerId) resetJoystick();
+  });
+  joyBase.addEventListener('pointercancel', resetJoystick);
+
+  // Keyboard WASD / Arrow support
+  const keys = new Set();
+  const syncKeys = () => {
+    if (joyPointerId !== null) return;
+    let kx = 0, ky = 0;
+    if (keys.has('KeyA') || keys.has('ArrowLeft')) kx -= 1;
+    if (keys.has('KeyD') || keys.has('ArrowRight')) kx += 1;
+    if (keys.has('KeyW') || keys.has('ArrowUp')) ky -= 1;
+    if (keys.has('KeyS') || keys.has('ArrowDown')) ky += 1;
+    battle.input.moveX = kx;
+    battle.input.moveY = ky;
+  };
+  const onKeyDown = (e) => {
+    keys.add(e.code);
+    syncKeys();
+    if (e.code === 'KeyJ') battle.input.attackRequested = true;
+    if (e.code === 'KeyU' || e.code === 'Digit1') battle.input.skillRequested = 'cleave';
+    if (e.code === 'KeyI' || e.code === 'Digit2') battle.input.skillRequested = 'dash';
+    if (e.code === 'KeyO' || e.code === 'Digit3') battle.input.skillRequested = 'rally';
+  };
+  const onKeyUp = (e) => {
+    keys.delete(e.code);
+    syncKeys();
+  };
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+
+  // MOBA Attack & 3 Skill buttons (pointerdown for crisp instant mobile response + click fallback)
+  const bindActionBtn = (id, fn) => {
+    const el = root.querySelector(id);
+    let lastFire = 0;
+    const fire = (e) => {
+      const now = performance.now();
+      if (now - lastFire < 80) return;
+      lastFire = now;
+      fn(e);
+    };
+    el.addEventListener('pointerdown', fire);
+    el.addEventListener('click', fire);
+  };
+
+  bindActionBtn('#btn-moba-attack', () => { battle.input.attackRequested = true; });
+  bindActionBtn('#btn-skill-cleave', () => { battle.input.skillRequested = 'cleave'; });
+  bindActionBtn('#btn-skill-dash', () => { battle.input.skillRequested = 'dash'; });
+  bindActionBtn('#btn-skill-rally', () => { battle.input.skillRequested = 'rally'; });
+
+  // Result modal handler
+  let resultShown = false;
+  const resultModal = root.querySelector('#battle-result-modal');
+  const resultTitle = root.querySelector('#battle-result-title');
+  const resultBody = root.querySelector('#battle-result-body');
+
+  root.querySelector('#btn-battle-finish').addEventListener('click', () => {
+    app.sfx.click();
+    if (app.onBattleResolved) {
+      app.onBattleResolved(battle);
+    } else {
+      // Minimal Req 4 return before Req 5 reflection module is wired
+      const ally = state.squads[meta.allySquadId];
+      const enemy = state.squads[meta.enemySquadId];
+      if (ally && enemy && !battle.isMock) {
+        applyFieldKnockback(ally, enemy, battle.outcome?.pushRatio || 0);
+      }
+      state.activeBattle = null;
+      app.activeBattleSim = null;
+      app.navigate('field');
+    }
+  });
+
+  // Main Battle Loop + Real FPS Tracker
+  let rafId = 0;
+  let lastTs = performance.now();
+  let fpsFrames = 0;
+  let fpsAccum = 0;
+  let currentFps = 60;
+  const fpsSamples = [];
+
+  const allyCountEl = root.querySelector('#battle-ally-count');
+  const enemyCountEl = root.querySelector('#battle-enemy-count');
+  const timerEl = root.querySelector('#battle-timer');
+  const pushFillEl = root.querySelector('#battle-push-fill');
+  const fpsEl = root.querySelector('#battle-fps-readout');
+  const cdCleave = root.querySelector('#cd-cleave');
+  const cdDash = root.querySelector('#cd-dash');
+  const cdRally = root.querySelector('#cd-rally');
+  const btnCleave = root.querySelector('#btn-skill-cleave');
+  const btnDash = root.querySelector('#btn-skill-dash');
+  const btnRally = root.querySelector('#btn-skill-rally');
+
+  const tick = (now) => {
+    const dt = Math.min(0.08, (now - lastTs) / 1000);
+    lastTs = now;
+
+    stepBattleSim(battle, dt);
+    renderer.render(ctx, viewW, viewH, battle, dt);
+
+    // Sound triggers
+    for (const ev of battle.soundEvents) {
+      if (ev === 'hit') app.sfx.hit();
+      else if (ev === 'skill') app.sfx.skill();
+      else if (ev === 'defect') app.sfx.defect();
+    }
+
+    // FPS tracking
+    fpsFrames++;
+    fpsAccum += dt;
+    if (fpsAccum >= 0.5) {
+      currentFps = Math.round(fpsFrames / fpsAccum);
+      fpsSamples.push(currentFps);
+      if (fpsSamples.length > 40) fpsSamples.shift();
+      battle.measuredFps = currentFps;
+      battle.fpsSamples = fpsSamples;
+      fpsEl.textContent = `FPS: ${currentFps}`;
+      fpsFrames = 0;
+      fpsAccum = 0;
+    }
+
+    // Update HUD numbers
+    let aAlive = 0, eAlive = 0;
+    for (const u of battle.units) {
+      if (!u.alive) continue;
+      if (u.side === 'ally') aAlive++;
+      else eAlive++;
+    }
+    allyCountEl.textContent = `${battle.allyName}: ${aAlive}体`;
+    enemyCountEl.textContent = `${battle.enemyName}: ${eAlive}体`;
+    timerEl.textContent = `${Math.ceil(battle.timeRemaining)}秒`;
+    pushFillEl.style.width = `${Math.round((battle.pushGauge + 100) * 0.5)}%`;
+
+    // Skill cooldown indicators
+    const updateSkillBtn = (btn, labelEl, cd, defaultText) => {
+      if (cd > 0.05) {
+        btn.classList.add('cooldown');
+        labelEl.textContent = `${cd.toFixed(1)}s`;
+      } else {
+        btn.classList.remove('cooldown');
+        labelEl.textContent = defaultText;
+      }
+    };
+    updateSkillBtn(btnCleave, cdCleave, battle.skillCooldowns.cleave, '薙ぎ');
+    updateSkillBtn(btnDash, cdDash, battle.skillCooldowns.dash, '突貫');
+    updateSkillBtn(btnRally, cdRally, battle.skillCooldowns.rally, '鼓舞');
+
+    // Show result modal on completion
+    if (battle.finished && !resultShown) {
+      resultShown = true;
+      const out = battle.outcome;
+      const winText =
+        out.winner === 'ally'
+          ? '味方勝利！'
+          : out.winner === 'enemy'
+          ? '敗北（押し返された）'
+          : '引き分け（時間切れ）';
+      resultTitle.textContent = winText;
+      const defectLines = out.defectedGenerals.length
+        ? `<br>寝返り発生: ${out.defectedGenerals.map((d) => `${d.name}(${d.toSide === 'ally' ? '味方へ' : '敵へ'})`).join('、')}`
+        : '';
+      resultBody.innerHTML = `
+        残存兵力: 味方 <strong>${out.allyAlive}体</strong> vs 敵 <strong>${out.enemyAlive}体</strong><br>
+        押し込み度: <strong>${Math.round(out.pushRatio * 100)}%</strong> ／ 戦闘時間: ${out.durationSec}秒<br>
+        実測フレームレート: <strong>${currentFps} fps</strong>${defectLines}
+      `;
+      resultModal.classList.remove('hidden');
+    }
+
+    rafId = requestAnimationFrame(tick);
+  };
+  rafId = requestAnimationFrame(tick);
+
+  return () => {
+    cancelAnimationFrame(rafId);
+    window.removeEventListener('resize', resize);
+    window.removeEventListener('keydown', onKeyDown);
+    window.removeEventListener('keyup', onKeyUp);
+  };
 }
