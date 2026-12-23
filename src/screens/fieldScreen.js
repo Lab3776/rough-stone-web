@@ -13,6 +13,7 @@ import {
   resolveProtagonistCapture,
 } from '../sim/protagonistSim.js';
 import { tryUseMedicineOnSelf, getDailyPersonalSalary } from '../sim/domesticSim.js';
+import { applyManualStatAllocation, STAT_KEYS, STAT_META } from '../core/stats.js';
 import { FieldRenderer } from '../render/fieldRenderer.js';
 
 export function mountFieldScreen(root, app) {
@@ -147,6 +148,18 @@ export function mountFieldScreen(root, app) {
         pSum.status === 'injured' && (state.protagonist.personalItems.medicine || 0) > 0
           ? `<button type="button" class="btn btn-sm btn-secondary" id="btn-hud-heal" style="margin-top:5px;">傷薬で治療(残${state.protagonist.personalItems.medicine})</button>`
           : '';
+      const protagGen = state.generals[state.protagonist.generalId];
+      const eqCount = protagGen?.equipment?.length || 0;
+      const unspentPts = protagGen?.unspentStatPoints || 0;
+      const allocHudHtml =
+        unspentPts > 0
+          ? `<div class="alloc-inline-box" id="field-hud-alloc" style="margin-top:5px;">
+              <span class="badge badge-gold">能力割振 ${unspentPts}pt</span>
+              ${STAT_KEYS.map(
+                (k) => `<button type="button" class="btn btn-sm btn-gold" style="min-height:24px;padding:2px 6px;font-size:11px;" data-field-alloc="${k}">${STAT_META[k].short}+1</button>`
+              ).join('')}
+             </div>`
+          : '';
 
       setHtmlIfChanged(sqBox, `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
@@ -154,10 +167,11 @@ export function mountFieldScreen(root, app) {
           <span class="badge">${alive.generals}将 / ${alive.soldiers}兵</span>
         </div>
         <div class="muted" style="margin-top:3px;font-size:11px;">
-          Lv.${pSum.level} (${pSum.xp}/${pSum.nextXp}XP) / <strong style="color:${pSum.status === 'alive' ? '#89f3b4' : '#ff8a96'}">${pSum.statusLabel}</strong> / 主君:${pSum.lordName}<br>
-          忠誠:${pSum.loyalty} / 功績:${pSum.merit} / 評価:${pSum.evaluation}${pSum.nextEval ? ` (昇進目安${pSum.nextEval})` : ''}<br>
+          Lv.${pSum.level} (${pSum.xp}/${pSum.nextXp}XP) [戦/盾] 装備${eqCount}/${TUNING.domestic.equipmentMaxSlots} / <strong style="color:${pSum.status === 'alive' ? '#89f3b4' : '#ff8a96'}">${pSum.statusLabel}</strong><br>
+          主君:${pSum.lordName} / 忠誠:${pSum.loyalty} / 功績:${pSum.merit} / 評価:${pSum.evaluation}${pSum.nextEval ? ` (昇進目安${pSum.nextEval})` : ''}<br>
           ${stationed ? `滞在: ${stationed.name}` : '野外行軍中'}
         </div>
+        ${allocHudHtml}
         ${healHtml}
         ${defectHtml}
       `);
@@ -231,6 +245,15 @@ export function mountFieldScreen(root, app) {
         app.toast(`${res.newFactionName}へ寝返りました！`);
         const sq = state.squads[state.selectedSquadId];
         if (sq) renderer.centerOn(sq.x, sq.y, viewW, viewH);
+        app.autoSave();
+        updateHud();
+      }
+    } else if (target.dataset.fieldAlloc) {
+      const protagGen = state.generals[state.protagonist.generalId];
+      const res = applyManualStatAllocation(protagGen, target.dataset.fieldAlloc);
+      if (res.ok) {
+        app.sfx.levelup();
+        app.toast(`${res.statName} +${res.gain} → ${res.newValue}`);
         app.autoSave();
         updateHud();
       }

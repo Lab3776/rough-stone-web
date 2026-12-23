@@ -727,13 +727,14 @@ html, body {
 
 .toast-container {
   position: fixed;
-  top: 56px;
+  top: 84px;
   right: 12px;
   display: flex;
   flex-direction: column;
   gap: 6px;
   z-index: 75;
   pointer-events: none;
+  max-width: min(360px, calc(100vw - 24px));
 }
 
 .toast {
@@ -912,10 +913,21 @@ html, body {
 }
 
 @media (max-width: 600px) {
+  .battle-side-hint {
+    display: none;
+  }
+  .battle-orders-bar {
+    top: 76px;
+  }
   .battle-levelup-bar {
     bottom: auto;
     top: 122px;
     max-width: calc(100vw - 16px);
+  }
+  .toast-container {
+    top: auto;
+    bottom: 204px;
+    right: 10px;
   }
 }
 
@@ -1082,7 +1094,8 @@ select.ui-select {
     padding: 5px 8px;
   }
   .toast-container {
-    top: 114px;
+    top: auto;
+    bottom: 196px;
     right: 8px;
   }
 }

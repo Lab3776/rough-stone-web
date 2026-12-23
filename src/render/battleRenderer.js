@@ -297,7 +297,8 @@ export class BattleRenderer {
         const r1 = ROLES[u.primaryRole];
         const r2 = ROLES[u.secondaryRole];
         const roleBadge = r1 ? `[${r1.short}${r2 ? '/' + r2.short : ''}]` : '';
-        const label = `${u.isProtagonist ? '★' : ''}${u.name} ${roleBadge}`;
+        const rearTag = u.isProtagonist && battle.order === 'retreat' && battle.rearguardPerformed ? '【殿】' : '';
+        const label = `${rearTag}${u.isProtagonist ? '★' : ''}${u.name} ${roleBadge}`;
         const tw = ctx.measureText(label).width;
         ctx.fillStyle = 'rgba(12, 18, 30, 0.8)';
         ctx.fillRect(u.x - tw / 2 - 4, u.y - drawH - 22, tw + 8, 14);

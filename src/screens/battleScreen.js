@@ -49,10 +49,10 @@ export function mountBattleScreen(root, app) {
             <div class="push-bar-center"></div>
           </div>
           <div style="display:flex;justify-content:space-between;font-size:11px;color:#b6c7e2;gap:8px;flex-wrap:wrap;">
-            <span>← 味方（左下・青輪郭）</span>
+            <span class="battle-side-hint">← 味方（左下・青輪郭）</span>
             <span id="battle-protag-lv" style="color:#ffe285;font-weight:700;">主人公 Lv.1 (0/80 XP)</span>
             <span id="battle-fps-readout">FPS: --</span>
-            <span>敵（右上・赤輪郭） →</span>
+            <span class="battle-side-hint">敵（右上・赤輪郭） →</span>
           </div>
         </div>
 
