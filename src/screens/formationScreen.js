@@ -1,51 +1,248 @@
 // ============================================================================
-// Screen: Formation Screen (Req 1 shell — full logic in Req 6)
+// Screen: Squad Formation Screen (Req 6)
+// 5 general slots, troop swap, cost cap display/validation, rank vs king scope.
 // ============================================================================
 
-import { getSquadCostCap, getSquadCurrentCost, getProtagonistRankInfo } from '../core/state.js';
+import { TUNING } from '../config/tuning.js';
 import { TROOP_TYPES } from '../data/worldData.js';
+import { getSquadCostCap, getSquadCurrentCost, getProtagonistRankInfo } from '../core/state.js';
+import {
+  getEditableSquadIds,
+  canEditGeneralInSquad,
+  canModifySquadRoster,
+  tryChangeGeneralTroop,
+  tryRemoveGeneralFromSquad,
+  tryAddGeneralToSquad,
+} from '../sim/formationSim.js';
 
 export function mountFormationScreen(root, app) {
   const { state } = app;
-  const squad = state.squads[state.selectedSquadId] || Object.values(state.squads)[0];
-  const rank = getProtagonistRankInfo(state);
-  const cost = getSquadCurrentCost(state, squad);
-  const cap = getSquadCostCap(state, squad);
+  const editableIds = getEditableSquadIds(state);
+  let viewingSquadId = editableIds.includes(state.selectedSquadId)
+    ? state.selectedSquadId
+    : editableIds[0] || Object.keys(state.squads)[0];
+  let feedbackMsg = '';
+  let feedbackIsErr = false;
 
-  root.innerHTML = `
-    <section class="panel-screen" data-screen="formation">
-      <header class="top-bar">
-        <div class="top-bar-group">
-          <button type="button" class="btn btn-sm btn-primary" id="btn-back-field">← フィールドへ戻る</button>
-          <span class="stat-chip">部隊編成: <strong>${squad.name}</strong></span>
-          <span class="stat-chip">コスト: <strong>${cost} / ${cap}</strong></span>
-          <span class="stat-chip">権限: <strong>${rank.name}</strong></span>
-        </div>
-        <div class="top-bar-group">
-          <button type="button" class="btn btn-sm btn-ghost" id="btn-open-save">セーブ</button>
-        </div>
-      </header>
-      <div class="panel-body">
-        <div class="card">
-          <h2>所属武将 (${squad.generalIds.length} / 5)</h2>
-          <p class="muted">${rank.desc}</p>
-          ${squad.generalIds
-            .map((gid) => {
-              const g = state.generals[gid];
-              const tr = TROOP_TYPES[g.troopType];
-              return `<div class="general-row">
-                <strong>${g.name}</strong>
-                <span class="badge">${tr.name} ${g.soldiers}/${tr.maxCount}</span>
-                <span class="muted">得意: ${TROOP_TYPES[g.preferredTroop].name} / コスト ${tr.cost}</span>
-              </div>`;
-            })
-            .join('')}
-        </div>
-      </div>
-    </section>
-  `;
+  const render = () => {
+    const rank = getProtagonistRankInfo(state);
+    const alliedSquads = Object.values(state.squads).filter((s) => s.factionId === state.playerFactionId);
+    const squad = state.squads[viewingSquadId] || alliedSquads[0];
+    const cost = getSquadCurrentCost(state, squad);
+    const cap = getSquadCostCap(state, squad);
+    const isOver = cost > cap;
+    const canRoster = canModifySquadRoster(state, squad);
 
-  root.querySelector('#btn-back-field').addEventListener('click', () => app.navigate('field'));
-  root.querySelector('#btn-open-save').addEventListener('click', () => app.openSaveModal());
-  return () => {};
+    const reserveGenerals = Object.values(state.generals).filter(
+      (g) => g.factionId === state.playerFactionId && !g.squadId && g.status === 'alive'
+    );
+
+    root.innerHTML = `
+      <section class="panel-screen" data-screen="formation">
+        <header class="top-bar">
+          <div class="top-bar-group">
+            <button type="button" class="btn btn-sm btn-primary" id="btn-back-field">← フィールドへ戻る</button>
+            <span class="stat-chip">モード: <strong>${state.mode === 'king' ? '君主（全軍編成可）' : `主人公（${rank.name}）`}</strong></span>
+            <span class="stat-chip" id="formation-cost-chip">
+              コスト: <strong style="color:${isOver ? '#ff6b7a' : '#7ef3b0'}">${cost} / ${cap}</strong>
+            </span>
+            <span class="stat-chip">武将枠: <strong>${squad.generalIds.length} / ${TUNING.battle.maxGeneralsPerSquad}</strong></span>
+          </div>
+          <div class="top-bar-group">
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-open-save">セーブ</button>
+          </div>
+        </header>
+
+        <div class="panel-body panel-cols-2">
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+              <h2>部隊選択・所属武将（最大5枠）</h2>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                ${alliedSquads
+                  .map((s) => {
+                    const editable = editableIds.includes(s.id);
+                    return `<button type="button" class="btn btn-sm ${s.id === squad.id ? 'btn-active' : 'btn-ghost'}" data-select-squad="${s.id}">
+                      ${s.name}${editable ? '' : ' 🔒'}
+                    </button>`;
+                  })
+                  .join('')}
+              </div>
+            </div>
+
+            <p class="muted" style="margin:0;">
+              ${rank.desc}（コスト上限は部隊最高の統率力・魅力で決定。三すくみ: 槍＞騎馬＞弓＞槍）
+            </p>
+
+            ${
+              feedbackMsg
+                ? `<div class="status-pill ${feedbackIsErr ? 'status-err' : 'status-ok'}" id="formation-feedback">${feedbackMsg}</div>`
+                : `<div id="formation-feedback" class="hidden"></div>`
+            }
+
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              ${squad.generalIds
+                .map((gid, idx) => {
+                  const g = state.generals[gid];
+                  const tr = TROOP_TYPES[g.troopType] || TROOP_TYPES.spear;
+                  const pref = TROOP_TYPES[g.preferredTroop] || TROOP_TYPES.spear;
+                  const editable = canEditGeneralInSquad(state, squad, gid, idx);
+                  const matched = g.troopType === g.preferredTroop;
+                  const statusLabel =
+                    g.status === 'alive'
+                      ? ''
+                      : g.status === 'injured'
+                      ? `<span class="badge badge-red">負傷(${g.injuryDays}日)</span>`
+                      : `<span class="badge badge-red">${g.status === 'captured' ? '捕縛中' : '戦死'}</span>`;
+
+                  return `
+                    <div class="general-row ${g.isProtagonist ? 'protagonist' : ''} ${editable ? '' : 'locked'}" data-general-id="${gid}">
+                      <canvas width="44" height="54" data-portrait="${g.spriteKey}"></canvas>
+                      <div class="general-meta">
+                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                          <strong>${g.name}</strong>
+                          <span class="badge">Lv.${g.level}</span>
+                          ${g.isProtagonist ? '<span class="badge badge-gold">主人公</span>' : ''}
+                          ${matched ? '<span class="badge badge-green">得意一致!</span>' : `<span class="badge">得意:${pref.name}</span>`}
+                          ${statusLabel}
+                        </div>
+                        <div class="muted">
+                          兵: ${g.soldiers}/${tr.maxCount} | 統率${g.leadership} 魅力${g.charm} 智${g.intelligence} 好戦${g.aggression} | 忠誠${g.loyalty}
+                        </div>
+                        <div class="muted" style="font-size:11px;">性格: ${g.personality}</div>
+                      </div>
+                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        <select class="ui-select" data-troop-select="${gid}" ${editable ? '' : 'disabled'}>
+                          ${Object.values(TROOP_TYPES)
+                            .map(
+                              (t) =>
+                                `<option value="${t.id}" ${t.id === g.troopType ? 'selected' : ''}>${t.name} (コスト${t.cost}/上限${t.maxCount})</option>`
+                            )
+                            .join('')}
+                        </select>
+                        ${
+                          !editable
+                            ? '<span class="badge">階級制限🔒</span>'
+                            : canRoster && !(state.mode === 'protagonist' && g.isProtagonist)
+                            ? `<button type="button" class="btn btn-sm btn-danger" data-remove-gen="${gid}">外す</button>`
+                            : ''
+                        }
+                      </div>
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>待機中の自勢力武将（${reserveGenerals.length}名）</h2>
+            <p class="muted">
+              ${
+                canRoster
+                  ? '空き枠（最大5名）とコスト上限の範囲内で部隊へ編入できます。'
+                  : '現在の階級（足軽組頭）では部隊への武将編入・解任はできません。小隊長以上へ昇進するか、君主モードで操作可能です。'
+              }
+            </p>
+            ${
+              reserveGenerals.length === 0
+                ? '<p class="muted">現在、待機中の自勢力武将はいません（内政の「登用」で在野武将を仲間にできます）。</p>'
+                : reserveGenerals
+                    .map((g) => {
+                      const tr = TROOP_TYPES[g.troopType] || TROOP_TYPES.spear;
+                      return `
+                        <div class="general-row">
+                          <canvas width="42" height="52" data-portrait="${g.spriteKey}"></canvas>
+                          <div class="general-meta">
+                            <strong>${g.name} <span class="badge">Lv.${g.level}</span></strong>
+                            <div class="muted">${tr.name} (コスト${tr.cost}) / 兵${g.soldiers}/${tr.maxCount} / 統率${g.leadership}</div>
+                          </div>
+                          <button type="button" class="btn btn-sm btn-primary" data-add-gen="${g.id}" ${canRoster ? '' : 'disabled'}>
+                            部隊へ編入
+                          </button>
+                        </div>
+                      `;
+                    })
+                    .join('')
+            }
+
+            <div class="card" style="background:rgba(12,18,30,0.65);margin-top:8px;">
+              <h3>兵種とコスト一覧</h3>
+              <div class="muted" style="line-height:1.65;">
+                ${Object.values(TROOP_TYPES)
+                  .map((t) => `<strong>${t.name}</strong> (コスト${t.cost}, 最大${t.maxCount}体): ${t.desc}`)
+                  .join('<br>')}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    `;
+
+    // Render cropped portraits from sprite-sheet.webp
+    root.querySelectorAll('canvas[data-portrait]').forEach((c) => {
+      app.atlas.renderPortraitToCanvas(c, c.dataset.portrait, TUNING.visuals.allyOutlineColor);
+    });
+
+    // Events
+    root.querySelector('#btn-back-field').addEventListener('click', () => {
+      app.sfx.click();
+      app.autoSave();
+      app.navigate('field');
+    });
+    root.querySelector('#btn-open-save').addEventListener('click', () => app.openSaveModal());
+
+    root.querySelectorAll('[data-select-squad]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        app.sfx.click();
+        viewingSquadId = btn.dataset.selectSquad;
+        if (editableIds.includes(viewingSquadId)) {
+          state.selectedSquadId = viewingSquadId;
+        }
+        feedbackMsg = '';
+        render();
+      });
+    });
+
+    root.querySelectorAll('[data-troop-select]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const gid = sel.dataset.troopSelect;
+        const res = tryChangeGeneralTroop(state, squad.id, gid, sel.value);
+        if (res.ok) {
+          app.sfx.click();
+          feedbackIsErr = false;
+          feedbackMsg = `兵種を変更しました（コスト ${res.cost} / ${res.cap}${res.matchedPreferred ? '・得意兵種ボーナス!' : ''}）`;
+          app.autoSave();
+        } else {
+          app.sfx.hit();
+          feedbackIsErr = true;
+          feedbackMsg = res.error;
+        }
+        render();
+      });
+    });
+
+    root.querySelectorAll('[data-remove-gen]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = tryRemoveGeneralFromSquad(state, squad.id, btn.dataset.removeGen);
+        feedbackIsErr = !res.ok;
+        feedbackMsg = res.ok ? '武将を待機へ外しました。' : res.error;
+        if (res.ok) { app.sfx.click(); app.autoSave(); }
+        render();
+      });
+    });
+
+    root.querySelectorAll('[data-add-gen]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = tryAddGeneralToSquad(state, squad.id, btn.dataset.addGen);
+        feedbackIsErr = !res.ok;
+        feedbackMsg = res.ok ? `武将を編入しました（コスト ${res.cost} / ${res.cap}）` : res.error;
+        if (res.ok) { app.sfx.click(); app.autoSave(); }
+        render();
+      });
+    });
+  };
+
+  render();
+  const unsub = app.atlas.onChange(() => render());
+  return () => unsub();
 }

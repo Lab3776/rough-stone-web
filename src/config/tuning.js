@@ -108,9 +108,9 @@ export const TUNING = {
   // Formation & Unit Cost
   // --------------------------------------------------------------------------
   formation: {
-    baseSquadCostAllowance: 20, // base plus leader's leadership/charm contribution
-    leadershipCostFactor: 0.28,
-    charmCostFactor: 0.18,
+    baseSquadCostAllowance: 10, // base plus leader's leadership/charm contribution
+    leadershipCostFactor: 0.22,
+    charmCostFactor: 0.14,
     dragonMaxPerGeneral: 2,
     dragonUnitCost: 9,
   },
