@@ -154,6 +154,10 @@ export const TUNING = {
     captureRansomCost: 140,
     captureEscapeChance: 0.48,
     orderIntervalDays: 4,
+    orderRewardGold: 55,
+    orderMeritGain: 24,
+    fieldDefectionMaxLoyalty: 22,
+    fieldDefectionDailyChance: 0.08,
     meritEvaluationNoise: 0.45,       // decouples merit from evaluation/promotion
     promotionEvalThresholds: [0, 45, 115, 240],
   },

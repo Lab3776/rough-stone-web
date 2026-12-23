@@ -37,6 +37,7 @@ class RoughStoneApp {
     this.spriteBanner = document.getElementById('sprite-error-banner');
     this.spriteBannerText = document.getElementById('sprite-error-text');
     this.saveModal = document.getElementById('save-modal');
+    this.helpModal = document.getElementById('help-modal');
 
     this.atlas = new SpriteAtlas();
     this.sfx = sfx;
@@ -59,6 +60,13 @@ class RoughStoneApp {
 
     this.saveModal.addEventListener('click', (e) => {
       if (e.target === this.saveModal) this.closeSaveModal();
+    });
+
+    document.getElementById('btn-close-help-modal').addEventListener('click', () => {
+      this.closeHelpModal();
+    });
+    this.helpModal.addEventListener('click', (e) => {
+      if (e.target === this.helpModal) this.closeHelpModal();
     });
 
     const feedback = document.getElementById('save-modal-feedback');
@@ -158,13 +166,24 @@ class RoughStoneApp {
   }
 
   toast(message) {
+    while (this.toastContainer.children.length >= 2) {
+      this.toastContainer.firstElementChild.remove();
+    }
     const el = document.createElement('div');
     el.className = 'toast';
     el.textContent = message;
     this.toastContainer.appendChild(el);
     setTimeout(() => {
       el.remove();
-    }, 2800);
+    }, 2400);
+  }
+
+  openHelpModal() {
+    this.helpModal.classList.remove('hidden');
+  }
+
+  closeHelpModal() {
+    this.helpModal.classList.add('hidden');
   }
 
   openSaveModal() {

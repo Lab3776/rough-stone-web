@@ -399,4 +399,69 @@ export class FieldRenderer {
       ctx.restore();
     }
   }
+
+  renderMinimap(miniCtx, mw, mh, viewW, viewH, state) {
+    const W = TUNING.field.mapWidth;
+    const H = TUNING.field.mapHeight;
+    const sx = mw / W;
+    const sy = mh / H;
+
+    miniCtx.save();
+    miniCtx.fillStyle = '#182b1e';
+    miniCtx.fillRect(0, 0, mw, mh);
+
+    // Western sea strip
+    miniCtx.fillStyle = '#1c3e5e';
+    miniCtx.fillRect(0, 0, Math.round(140 * sx), mh);
+
+    // Roads
+    miniCtx.strokeStyle = 'rgba(204, 185, 140, 0.35)';
+    miniCtx.lineWidth = 1;
+    for (const b of Object.values(state.bases)) {
+      for (const nid of b.neighbors) {
+        if (nid < b.id) continue;
+        const nb = state.bases[nid];
+        if (!nb) continue;
+        miniCtx.beginPath();
+        miniCtx.moveTo(b.x * sx, b.y * sy);
+        miniCtx.lineTo(nb.x * sx, nb.y * sy);
+        miniCtx.stroke();
+      }
+    }
+
+    // Bases
+    for (const b of Object.values(state.bases)) {
+      const fac = b.owner ? state.factions[b.owner] : null;
+      miniCtx.fillStyle = fac ? fac.color : TUNING.visuals.neutralColor;
+      miniCtx.beginPath();
+      miniCtx.arc(b.x * sx, b.y * sy, b.kind === 'castle' ? 4.5 : 3.4, 0, Math.PI * 2);
+      miniCtx.fill();
+    }
+
+    // Squads
+    for (const sq of Object.values(state.squads)) {
+      if (getSquadAliveCount(state, sq).generals <= 0) continue;
+      const isPlayer = sq.id === state.selectedSquadId;
+      miniCtx.fillStyle = isPlayer
+        ? '#f6c453'
+        : sq.factionId === state.playerFactionId
+        ? '#67c2ff'
+        : '#ff5263';
+      miniCtx.beginPath();
+      miniCtx.arc(sq.x * sx, sq.y * sy, isPlayer ? 3.8 : 2.6, 0, Math.PI * 2);
+      miniCtx.fill();
+    }
+
+    // Viewport rectangle
+    miniCtx.strokeStyle = 'rgba(255, 255, 255, 0.82)';
+    miniCtx.lineWidth = 1.5;
+    miniCtx.strokeRect(
+      this.camera.x * sx,
+      this.camera.y * sy,
+      Math.min(mw, viewW * sx),
+      Math.min(mh, viewH * sy)
+    );
+
+    miniCtx.restore();
+  }
 }

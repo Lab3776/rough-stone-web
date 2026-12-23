@@ -98,7 +98,7 @@ export function checkLordOrderCompletion(state) {
     order.completed = true;
     state.protagonist.orderHistory.push({ ...order, result: 'completed' });
 
-    const meritGain = 24;
+    const meritGain = TUNING.growth.orderMeritGain;
     // Deliberately decoupled evaluation (merit != evaluation/promotion!)
     const politicsSwing = Math.random();
     let evalGain = 18;
@@ -113,10 +113,10 @@ export function checkLordOrderCompletion(state) {
 
     state.protagonist.merit += meritGain;
     state.protagonist.evaluation += evalGain;
-    state.protagonist.personalGold += 55;
+    state.protagonist.personalGold += TUNING.growth.orderRewardGold;
     pushLog(
       state,
-      `【命令達成】「${order.title}」完遂！ 功績+${meritGain} / 君主評価+${evalGain} / 褒美+55G ${note}`,
+      `【命令達成】「${order.title}」完遂！ 功績+${meritGain} / 君主評価+${evalGain} / 褒美+${TUNING.growth.orderRewardGold}G ${note}`,
       'good'
     );
     evaluatePromotion(state);
@@ -260,7 +260,7 @@ export function stepProtagonistDaily(state) {
   // Field-level low-loyalty defection check for non-ruler AI generals
   for (const g of Object.values(state.generals)) {
     if (g.isProtagonist || g.isRuler || !g.factionId || g.status !== 'alive') continue;
-    if (g.loyalty <= 22 && Math.random() < 0.08) {
+    if (g.loyalty <= TUNING.growth.fieldDefectionMaxLoyalty && Math.random() < TUNING.growth.fieldDefectionDailyChance) {
       const others = Object.keys(state.factions).filter((id) => id !== g.factionId);
       const targetFac = others[Math.floor(Math.random() * others.length)];
       if (!targetFac) continue;

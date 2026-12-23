@@ -22,6 +22,38 @@
     <!-- Toast Notifications -->
     <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
+    <!-- Operation Hints Modal -->
+    <div id="help-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="help-modal-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="help-modal-title">操作ヒント・ルール早見表</h2>
+          <button id="btn-close-help-modal" type="button" class="btn btn-sm btn-ghost">閉じる</button>
+        </div>
+        <div class="modal-body muted" style="font-size:13px;line-height:1.65;">
+          <div>
+            <strong style="color:#eef3fb;">フィールド操作（PC・スマホ両対応）</strong><br>
+            ・マップ上の任意の場所をタップ／クリック：自部隊が自由移動<br>
+            ・マップをドラッグ：カメラ視点移動 ／ 右下ミニマップをタップ：瞬間視点ジャンプ<br>
+            ・一時停止 / 1x / 2x / 4x（PCは Space キーで一時停止切替）<br>
+            ・敵部隊と接触すると合戦へ突入。主人公が関与しない場所でも他勢力同士の戦争・拠点制圧が進行します。
+          </div>
+          <div>
+            <strong style="color:#eef3fb;">合戦操作（ドラゴンフォース式 × モバレ式）</strong><br>
+            ・味方（青輪郭）は<strong>左下</strong>、敵（赤輪郭）は<strong>右上</strong>から開始し、左下→右上へ攻めます。<br>
+            ・三すくみ：<strong>槍 ＞ 騎馬 ＞ 弓 ＞ 槍</strong>。武将は得意兵種で強化されます。<br>
+            ・左手側スティック（PCはWASD/矢印）で主人公を直接移動、右手側で通常攻撃＋スキル3種（薙ぎ払い・突貫・鼓舞）。戦闘中ショップはありません。<br>
+            ・指示は「おまかせ / 攻めろ / 守れ」。好戦的で智謀の低い武将は命令を無視して突撃することがあります。忠誠が低い武将は合戦中に寝返り（輪郭色反転）します。
+          </div>
+          <div>
+            <strong style="color:#eef3fb;">主人公の立場と終了条件</strong><br>
+            ・主人公モードでは「個人の所持金・所持品」と「勢力資金」が分離され、階級（足軽組頭→小隊長→部隊長）で扱える範囲が広がります。<br>
+            ・君主からの命令には「従う / 従わない」を選べます。功績と君主評価・出世は必ずしも一致しません。<br>
+            ・終了条件は「主人公の死」「仕える勢力の全国統一」「敵勢力の全国統一（敗北）」の3種です。
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- Save / Export / Import Modal -->
     <div id="save-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="save-modal-title">
       <div class="modal-card">

@@ -39,6 +39,8 @@ export function mountFieldScreen(root, app) {
           <button type="button" class="btn btn-sm btn-secondary" id="nav-formation">部隊編成</button>
           <button type="button" class="btn btn-sm btn-secondary" id="nav-domestic">内政</button>
           <button type="button" class="btn btn-sm btn-primary" id="nav-battle">模擬合戦</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="nav-help">ヒント</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="nav-sfx">${state.sfxMuted ? '音:OFF' : '音:ON'}</button>
           <button type="button" class="btn btn-sm btn-ghost" id="nav-save">セーブ</button>
           <button type="button" class="btn btn-sm btn-ghost" id="nav-title">タイトル</button>
         </div>
@@ -55,6 +57,9 @@ export function mountFieldScreen(root, app) {
 
         <div class="field-hud-bottom">
           <div class="log-box" id="field-log-box"></div>
+          <div class="minimap-wrap" title="ミニマップ（タップ/クリックで視点移動）">
+            <canvas id="field-minimap" width="176" height="110"></canvas>
+          </div>
         </div>
       </div>
     </section>
@@ -63,6 +68,8 @@ export function mountFieldScreen(root, app) {
   const stage = root.querySelector('#field-stage');
   const canvas = root.querySelector('#field-canvas');
   const ctx = canvas.getContext('2d');
+  const miniCanvas = root.querySelector('#field-minimap');
+  const miniCtx = miniCanvas.getContext('2d');
 
   let viewW = 800;
   let viewH = 500;
@@ -75,6 +82,11 @@ export function mountFieldScreen(root, app) {
     canvas.width = Math.floor(viewW * dpr);
     canvas.height = Math.floor(viewH * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // Compact minimap on short mobile screens
+    const isSmall = viewW < 760 || viewH < 440;
+    miniCanvas.width = isSmall ? 132 : 176;
+    miniCanvas.height = isSmall ? 82 : 110;
   };
   resize();
   window.addEventListener('resize', resize);
@@ -279,6 +291,17 @@ export function mountFieldScreen(root, app) {
     };
     app.navigate('battle');
   });
+  root.querySelector('#nav-help').addEventListener('click', () => {
+    app.sfx.click();
+    app.openHelpModal();
+  });
+  root.querySelector('#nav-sfx').addEventListener('click', (e) => {
+    state.sfxMuted = !state.sfxMuted;
+    app.sfx.muted = state.sfxMuted;
+    e.currentTarget.textContent = state.sfxMuted ? '音:OFF' : '音:ON';
+    if (!state.sfxMuted) app.sfx.click();
+    app.autoSave();
+  });
   root.querySelector('#nav-save').addEventListener('click', () => {
     app.sfx.click();
     app.openSaveModal();
@@ -383,6 +406,27 @@ export function mountFieldScreen(root, app) {
   canvas.addEventListener('pointerup', onPointerUp);
   canvas.addEventListener('pointercancel', () => { activePointerId = null; });
 
+  // Minimap click/tap -> jump camera to clicked world location!
+  const jumpCameraFromMinimap = (clientX, clientY) => {
+    const r = miniCanvas.getBoundingClientRect();
+    const nx = Math.max(0, Math.min(1, (clientX - r.left) / Math.max(1, r.width)));
+    const ny = Math.max(0, Math.min(1, (clientY - r.top) / Math.max(1, r.height)));
+    renderer.centerOn(nx * TUNING.field.mapWidth, ny * TUNING.field.mapHeight, viewW, viewH);
+    app.sfx.click();
+  };
+  let miniDown = false;
+  miniCanvas.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    miniDown = true;
+    jumpCameraFromMinimap(e.clientX, e.clientY);
+  });
+  miniCanvas.addEventListener('pointermove', (e) => {
+    if (!miniDown) return;
+    e.stopPropagation();
+    jumpCameraFromMinimap(e.clientX, e.clientY);
+  });
+  window.addEventListener('pointerup', () => { miniDown = false; });
+
   // Main Field Animation Loop
   let rafId = 0;
   let lastTs = performance.now();
@@ -403,6 +447,8 @@ export function mountFieldScreen(root, app) {
       },
     });
     renderer.render(ctx, viewW, viewH, state, dt);
+    renderer.renderMinimap(miniCtx, miniCanvas.width, miniCanvas.height, viewW, viewH, state);
+    app.activeFieldRenderer = renderer;
 
     if (events.ending) {
       app.triggerEnding(events.ending);
