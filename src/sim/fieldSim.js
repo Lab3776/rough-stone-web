@@ -1,11 +1,13 @@
 // ============================================================================
 // Rough Stone - Field (Overworld) Simulation (Pure Logic, No DOM/Canvas)
-// Handles free-movement marching, pause/speed, base proximity, day clock.
-// (Req 3 adds AI world movement & contact; Req 8 adds base capture & unification)
+// Req 2: Free-movement, 11 bases, pause/speed.
+// Req 3: Enemy & Allied AI movement, squad contact -> battle trigger,
+//        autonomous AI-vs-AI battles & base capture even without protagonist.
 // ============================================================================
 
 import { TUNING } from '../config/tuning.js';
-import { getSquadAliveCount, pushLog } from '../core/state.js';
+import { TROOP_TYPES } from '../data/worldData.js';
+import { getSquadAliveCount, getFactionBaseCount, pushLog } from '../core/state.js';
 
 export function dist(x1, y1, x2, y2) {
   return Math.hypot(x2 - x1, y2 - y1);
@@ -58,6 +60,240 @@ export function isNearRoad(state, x, y) {
   return false;
 }
 
+export function applyFieldKnockback(sqA, sqB, pushRatioA = 0) {
+  // pushRatioA in [-1, +1]: >0 means sqA pushed sqB (so sqA recoils little, sqB recoils far)
+  let dx = sqB.x - sqA.x;
+  let dy = sqB.y - sqA.y;
+  let len = Math.hypot(dx, dy);
+  if (len < 1) {
+    dx = 1;
+    dy = -0.5;
+    len = Math.hypot(dx, dy);
+  }
+  const nx = dx / len;
+  const ny = dy / len;
+
+  const minD = TUNING.field.knockbackMinDist;
+  const maxD = TUNING.field.knockbackMaxDist;
+  const tA = clamp((1 - pushRatioA) * 0.5, 0, 1); // higher when A lost
+  const tB = clamp((1 + pushRatioA) * 0.5, 0, 1); // higher when B lost
+  const distA = minD + (maxD - minD) * tA;
+  const distB = minD + (maxD - minD) * tB;
+
+  sqA.x = clamp(sqA.x - nx * distA, 48, TUNING.field.mapWidth - 48);
+  sqA.y = clamp(sqA.y - ny * distA, 48, TUNING.field.mapHeight - 48);
+  sqB.x = clamp(sqB.x + nx * distB, 48, TUNING.field.mapWidth - 48);
+  sqB.y = clamp(sqB.y + ny * distB, 48, TUNING.field.mapHeight - 48);
+
+  sqA.targetX = null;
+  sqA.targetY = null;
+  sqB.targetX = null;
+  sqB.targetY = null;
+  sqA.battleCooldownSec = TUNING.field.battleCooldownSec;
+  sqB.battleCooldownSec = TUNING.field.battleCooldownSec;
+
+  return { distA: Math.round(distA), distB: Math.round(distB) };
+}
+
+function getSquadCombatPower(state, squad) {
+  let power = 0;
+  for (const gid of squad.generalIds) {
+    const g = state.generals[gid];
+    if (!g || g.status !== 'alive') continue;
+    const tr = TROOP_TYPES[g.troopType] || TROOP_TYPES.spear;
+    const prefBonus = g.troopType === g.preferredTroop ? 1.18 : 1.0;
+    power += (g.atk * 2.2 + g.def * 1.5 + g.hp * 0.12) + g.soldiers * (tr.atk + tr.def * 0.6) * prefBonus;
+  }
+  return Math.max(1, power);
+}
+
+function isPlayerControlledSquad(state, sq) {
+  if (state.mode === 'king') {
+    return sq.factionId === state.playerFactionId;
+  }
+  return sq.isPlayerSquad;
+}
+
+function isInteractivePlayerSquad(state, sq) {
+  if (state.mode === 'king') {
+    return sq.id === state.selectedSquadId || sq.isPlayerSquad;
+  }
+  return sq.isPlayerSquad;
+}
+
+function updateAiDecision(state, squad) {
+  const alive = getSquadAliveCount(state, squad);
+  if (alive.generals <= 0) return;
+
+  // Check if squad needs recovery at an allied base
+  let maxSoldiers = 0;
+  for (const gid of squad.generalIds) {
+    const g = state.generals[gid];
+    if (g && g.status === 'alive') {
+      maxSoldiers += (TROOP_TYPES[g.troopType]?.maxCount || 10);
+    }
+  }
+  const ratio = maxSoldiers > 0 ? alive.soldiers / maxSoldiers : 1;
+
+  if (ratio < 0.35) {
+    let bestAllied = null;
+    let bestD = Infinity;
+    for (const b of Object.values(state.bases)) {
+      if (b.owner !== squad.factionId) continue;
+      const d = dist(squad.x, squad.y, b.x, b.y);
+      if (d < bestD) {
+        bestD = d;
+        bestAllied = b;
+      }
+    }
+    if (bestAllied) {
+      issueMoveOrder(state, squad.id, bestAllied.x, bestAllied.y, bestAllied.id);
+      return;
+    }
+  }
+
+  // Evaluate nearest enemy squad within intercept range & nearest non-allied base
+  let bestScore = -Infinity;
+  let bestTarget = null;
+
+  for (const b of Object.values(state.bases)) {
+    if (b.owner === squad.factionId) continue;
+    const d = dist(squad.x, squad.y, b.x, b.y);
+    const neutralBonus = b.owner === null ? 240 : 0;
+    const kindBonus = b.kind === 'castle' ? 120 : b.kind === 'fort' ? 60 : 0;
+    const score = 1500 - d + neutralBonus + kindBonus;
+    if (score > bestScore) {
+      bestScore = score;
+      bestTarget = { x: b.x, y: b.y, baseId: b.id, squadId: null };
+    }
+  }
+
+  for (const other of Object.values(state.squads)) {
+    if (other.factionId === squad.factionId) continue;
+    if (other.battleCooldownSec > 0) continue;
+    const oAlive = getSquadAliveCount(state, other);
+    if (oAlive.generals <= 0) continue;
+    const d = dist(squad.x, squad.y, other.x, other.y);
+    if (d > 560) continue;
+    const score = 1420 - d * 1.15;
+    if (score > bestScore) {
+      bestScore = score;
+      bestTarget = { x: other.x, y: other.y, baseId: null, squadId: other.id };
+    }
+  }
+
+  if (bestTarget) {
+    squad.targetX = bestTarget.x;
+    squad.targetY = bestTarget.y;
+    squad.targetBaseId = bestTarget.baseId;
+    squad.targetSquadId = bestTarget.squadId;
+  }
+}
+
+function resolveAiSkirmish(state, sqA, sqB) {
+  const pA = getSquadCombatPower(state, sqA) * (0.85 + Math.random() * 0.3);
+  const pB = getSquadCombatPower(state, sqB) * (0.85 + Math.random() * 0.3);
+  const pushRatioA = clamp((pA - pB) / (pA + pB), -0.95, 0.95);
+
+  const damageToA = clamp(0.14 + Math.max(0, -pushRatioA) * 0.38, 0.1, 0.55);
+  const damageToB = clamp(0.14 + Math.max(0, pushRatioA) * 0.38, 0.1, 0.55);
+
+  const applyLoss = (sq, lossRate) => {
+    for (const gid of sq.generalIds) {
+      const g = state.generals[gid];
+      if (!g || g.status !== 'alive') continue;
+      const lost = Math.min(g.soldiers, Math.max(1, Math.round(g.soldiers * lossRate)));
+      g.soldiers = Math.max(0, g.soldiers - lost);
+      g.xp += 18;
+    }
+  };
+
+  applyLoss(sqA, damageToA);
+  applyLoss(sqB, damageToB);
+
+  applyFieldKnockback(sqA, sqB, pushRatioA);
+  sqA.inSkirmishWith = null;
+  sqB.inSkirmishWith = null;
+  sqA.skirmishTimerSec = 0;
+  sqB.skirmishTimerSec = 0;
+
+  const winner = pushRatioA >= 0 ? sqA : sqB;
+  const loser = pushRatioA >= 0 ? sqB : sqA;
+  pushLog(state, `【各地の戦況】${winner.name} が ${loser.name} を押し返した！`, 'warn');
+}
+
+function stepBaseCaptures(state, dt, callbacks) {
+  const squads = Object.values(state.squads).filter((s) => getSquadAliveCount(state, s).generals > 0);
+
+  for (const base of Object.values(state.bases)) {
+    const presentFactions = new Set();
+    let capturingSquad = null;
+    for (const sq of squads) {
+      if (dist(sq.x, sq.y, base.x, base.y) <= TUNING.field.baseInteractRadius + 8) {
+        presentFactions.add(sq.factionId);
+        if (sq.factionId !== base.owner) {
+          capturingSquad = sq;
+        }
+      }
+    }
+
+    // Only capture when uncontested by a single non-owner faction
+    if (presentFactions.size === 1 && capturingSquad) {
+      const facId = capturingSquad.factionId;
+      if (base.capturingFaction !== facId) {
+        base.capturingFaction = facId;
+        base.captureProgress = 0;
+      }
+      base.captureProgress = Math.min(100, base.captureProgress + TUNING.field.baseCaptureRatePerSec * dt);
+      if (base.captureProgress >= 100) {
+        const prevOwner = base.owner;
+        base.owner = facId;
+        base.captureProgress = 0;
+        base.capturingFaction = null;
+        const facName = state.factions[facId]?.name || facId;
+        pushLog(
+          state,
+          `【拠点制圧】${facName}（${capturingSquad.name}）が「${base.name}」を制圧！`,
+          facId === state.playerFactionId ? 'good' : 'danger'
+        );
+        if (callbacks.onBaseCaptured) {
+          callbacks.onBaseCaptured(state, base, facId, prevOwner, capturingSquad);
+        }
+      }
+    } else if (base.captureProgress > 0) {
+      base.captureProgress = Math.max(0, base.captureProgress - TUNING.field.baseCaptureRatePerSec * 0.6 * dt);
+      if (base.captureProgress === 0) base.capturingFaction = null;
+    }
+  }
+}
+
+export function checkUnificationEnding(state) {
+  const totalBases = Object.keys(state.bases).length;
+  for (const fac of Object.values(state.factions)) {
+    const count = getFactionBaseCount(state, fac.id);
+    if (count >= totalBases) {
+      if (fac.id === state.playerFactionId) {
+        return {
+          type: 'allied_unification',
+          title: `${fac.name}による全国統一`,
+          summary:
+            state.mode === 'king'
+              ? `あなたの指揮のもと、${fac.name}は全${totalBases}拠点を制圧し、長き戦乱に終止符を打った。`
+              : `仕えていた${fac.name}がついに大陸の全${totalBases}拠点を統一した。歴史書に名はなくとも、レンは戦乱を生き抜き故郷への帰路につく。`,
+          day: state.day,
+        };
+      }
+      return {
+        type: 'enemy_unification',
+        title: `${fac.name}の覇道（敗北）`,
+        summary: `敵対する${fac.name}が全${totalBases}拠点を制圧した。戦線は崩壊し、あなたの仕えた国は歴史の闇に消えた。`,
+        day: state.day,
+      };
+    }
+  }
+  return null;
+}
+
 export function stepFieldSim(state, rawDt, callbacks = {}) {
   const events = {
     battleTrigger: null,
@@ -78,18 +314,62 @@ export function stepFieldSim(state, rawDt, callbacks = {}) {
     state.dayProgressSec -= TUNING.field.daySeconds;
     state.day += 1;
     events.dayChanged = true;
+
+    // Garrison recovery for stationed squads
+    for (const sq of Object.values(state.squads)) {
+      if (!sq.stationedBaseId) continue;
+      const b = state.bases[sq.stationedBaseId];
+      if (!b || b.owner !== sq.factionId) continue;
+      for (const gid of sq.generalIds) {
+        const g = state.generals[gid];
+        if (!g || g.status !== 'alive') continue;
+        const maxS = TROOP_TYPES[g.troopType]?.maxCount || 10;
+        if (g.soldiers < maxS) {
+          g.soldiers = Math.min(maxS, g.soldiers + TUNING.field.garrisonRegenPerDay);
+        }
+      }
+    }
+
     if (callbacks.onNewDay) {
       callbacks.onNewDay(state);
     }
   }
 
-  // Move all active squads freely toward their destination
-  for (const squad of Object.values(state.squads)) {
+  const allSquads = Object.values(state.squads);
+
+  // 1) AI thinking & movement
+  for (const squad of allSquads) {
     const alive = getSquadAliveCount(state, squad);
     if (alive.generals <= 0) continue;
 
     if (squad.battleCooldownSec > 0) {
       squad.battleCooldownSec = Math.max(0, squad.battleCooldownSec - dt);
+    }
+
+    // If locked in AI-vs-AI skirmish, tick skirmish timer
+    if (squad.inSkirmishWith) {
+      const opp = state.squads[squad.inSkirmishWith];
+      if (!opp || getSquadAliveCount(state, opp).generals <= 0) {
+        squad.inSkirmishWith = null;
+        squad.skirmishTimerSec = 0;
+      } else {
+        squad.vx = 0;
+        squad.vy = 0;
+        squad.skirmishTimerSec += dt;
+        if (squad.skirmishTimerSec >= TUNING.field.aiAutoBattleResolveSec && squad.id < opp.id) {
+          resolveAiSkirmish(state, squad, opp);
+        }
+        continue;
+      }
+    }
+
+    // Autonomous AI decision for non-player squads
+    if (!isPlayerControlledSquad(state, squad)) {
+      squad.aiTimerSec -= dt;
+      if (squad.aiTimerSec <= 0) {
+        squad.aiTimerSec = TUNING.field.aiThinkIntervalSec;
+        updateAiDecision(state, squad);
+      }
     }
 
     if (squad.targetX !== null && squad.targetY !== null) {
@@ -127,6 +407,52 @@ export function stepFieldSim(state, rawDt, callbacks = {}) {
         pushLog(state, `${squad.name} が味方拠点「${nearBase.name}」へ入城。`, 'info');
       }
     }
+  }
+
+  // 2) Contact detection between opposing squads
+  for (let i = 0; i < allSquads.length; i++) {
+    const a = allSquads[i];
+    if (a.battleCooldownSec > 0 || a.inSkirmishWith) continue;
+    if (getSquadAliveCount(state, a).generals <= 0) continue;
+
+    for (let j = i + 1; j < allSquads.length; j++) {
+      const b = allSquads[j];
+      if (a.factionId === b.factionId) continue;
+      if (b.battleCooldownSec > 0 || b.inSkirmishWith) continue;
+      if (getSquadAliveCount(state, b).generals <= 0) continue;
+
+      if (dist(a.x, a.y, b.x, b.y) <= TUNING.field.contactRadius) {
+        const aInteractive = isInteractivePlayerSquad(state, a);
+        const bInteractive = isInteractivePlayerSquad(state, b);
+        if (aInteractive || bInteractive) {
+          const ally = aInteractive ? a : b;
+          const enemy = aInteractive ? b : a;
+          events.battleTrigger = {
+            allySquadId: ally.id,
+            enemySquadId: enemy.id,
+            locationX: (ally.x + enemy.x) * 0.5,
+            locationY: (ally.y + enemy.y) * 0.5,
+          };
+          return events;
+        } else {
+          // Autonomous off-protagonist AI-vs-AI skirmish!
+          a.inSkirmishWith = b.id;
+          b.inSkirmishWith = a.id;
+          a.skirmishTimerSec = 0;
+          b.skirmishTimerSec = 0;
+          pushLog(state, `【各地で交戦】${a.name} と ${b.name} が激突！`, 'warn');
+        }
+      }
+    }
+  }
+
+  // 3) Autonomous & player base captures
+  stepBaseCaptures(state, dt, callbacks);
+
+  // 4) Unification check
+  const unification = checkUnificationEnding(state);
+  if (unification) {
+    events.ending = unification;
   }
 
   return events;

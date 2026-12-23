@@ -144,6 +144,12 @@ export function mountFieldScreen(root, app) {
   });
   root.querySelector('#nav-battle').addEventListener('click', () => {
     app.sfx.click();
+    const enemySq = Object.values(state.squads).find((s) => s.factionId !== state.playerFactionId);
+    state.activeBattle = {
+      allySquadId: state.selectedSquadId,
+      enemySquadId: enemySq ? enemySq.id : 'sq_crimson_1',
+      isMock: true,
+    };
     app.navigate('battle');
   });
   root.querySelector('#nav-save').addEventListener('click', () => {
@@ -259,8 +265,28 @@ export function mountFieldScreen(root, app) {
     const dt = Math.min(0.1, (now - lastTs) / 1000);
     lastTs = now;
 
-    const events = stepFieldSim(state, dt);
+    const events = stepFieldSim(state, dt, {
+      onBaseCaptured: (_st, base, facId) => {
+        if (facId === state.playerFactionId) {
+          app.sfx.capture();
+          app.toast(`「${base.name}」を制圧しました！`);
+        }
+      },
+    });
     renderer.render(ctx, viewW, viewH, state, dt);
+
+    if (events.ending) {
+      app.triggerEnding(events.ending);
+      return;
+    }
+
+    if (events.battleTrigger) {
+      state.activeBattle = events.battleTrigger;
+      app.sfx.skill();
+      app.toast('敵部隊と接触！合戦へ突入！');
+      app.navigate('battle');
+      return;
+    }
 
     hudAccum += dt;
     if (events.dayChanged || hudAccum >= 0.25) {
