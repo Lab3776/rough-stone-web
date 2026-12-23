@@ -36,6 +36,9 @@ export function migrateSaveState(st, fromVersion) {
       if (typeof g.unspentStatPoints !== 'number') {
         g.unspentStatPoints = 0;
       }
+      if (!Array.isArray(g.equipment)) {
+        g.equipment = [];
+      }
       syncGeneralDerivedStats(g, { keepHpRatio: true });
     }
     st.version = TUNING.meta.saveVersion;
@@ -46,6 +49,13 @@ export function migrateSaveState(st, fromVersion) {
         kind: 'info',
       });
     }
+  }
+  // Ensure RS-0002 equipment fields exist on any v2 save as well
+  if (st.protagonist && !Array.isArray(st.protagonist.equipmentBag)) {
+    st.protagonist.equipmentBag = [];
+  }
+  for (const g of Object.values(st.generals || {})) {
+    if (!Array.isArray(g.equipment)) g.equipment = [];
   }
   return { state: st, migrated };
 }

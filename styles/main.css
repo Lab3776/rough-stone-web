@@ -919,6 +919,67 @@ html, body {
   }
 }
 
+/* MOBA Equipment Shop & Slots */
+.equip-target-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px;
+  border-radius: 9px;
+  background: rgba(12, 18, 30, 0.78);
+  border: 1px solid var(--border-subtle);
+}
+
+.equip-slots-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 6px;
+}
+
+.equip-slot {
+  padding: 6px 8px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  border: 1px dashed var(--border-subtle);
+  background: rgba(16, 23, 37, 0.65);
+  color: var(--text-muted);
+}
+
+.equip-slot.filled {
+  border-style: solid;
+  border-color: var(--accent-gold);
+  background: rgba(38, 33, 18, 0.78);
+  color: var(--text-main);
+}
+
+.equip-bag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: rgba(24, 35, 56, 0.9);
+  border: 1px solid var(--border-accent);
+  font-size: 11.5px;
+}
+
+.equip-shop-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 7px;
+}
+
+.equip-shop-item {
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: rgba(14, 20, 34, 0.88);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+}
+
 .badge-green {
   background: rgba(46, 213, 115, 0.2);
   border-color: rgba(46, 213, 115, 0.55);

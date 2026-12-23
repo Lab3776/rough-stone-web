@@ -129,6 +129,74 @@ export const ITEMS = {
   warhorse: { id: 'warhorse', name: '軍馬', desc: '名馬の贈り物・忠誠+22', price: 130, loyaltyBonus: 22 },
 };
 
+// MOBA-style Free-Slot Equipment (up to 4 free slots per general, stat bonus + passive effect)
+export const EQUIPMENT_CATALOG = {
+  eq_crimson_blade: {
+    id: 'eq_crimson_blade',
+    name: '紅蓮の戦刃',
+    price: 90,
+    stats: { might: 10, vitality: 4 },
+    passive: { lifesteal: 0.18 },
+    effectLabel: '吸血18%（与ダメの18%回復）',
+  },
+  eq_titan_plate: {
+    id: 'eq_titan_plate',
+    name: '巨人の鉄鎧',
+    price: 95,
+    stats: { vitality: 14, leadership: 4 },
+    passive: { thorns: 0.22 },
+    effectLabel: '棘鎧22%（近接被ダメ反射）',
+  },
+  eq_commander_banner: {
+    id: 'eq_commander_banner',
+    name: '覇者の軍旗',
+    price: 110,
+    stats: { leadership: 14, charm: 8 },
+    passive: { troopAuraAtk: 0.15 },
+    effectLabel: '軍旗鼓舞（指揮兵の攻撃+15%）',
+  },
+  eq_wind_boots: {
+    id: 'eq_wind_boots',
+    name: '疾風の軍靴',
+    price: 75,
+    stats: { might: 5, leadership: 5 },
+    passive: { moveSpeedPct: 0.2 },
+    effectLabel: '疾走（移動速度+20%）',
+  },
+  eq_arcane_tome: {
+    id: 'eq_arcane_tome',
+    name: '蒼穹の魔導書',
+    price: 105,
+    stats: { intelligence: 14, charm: 6 },
+    passive: { cdrPct: 0.2 },
+    effectLabel: '短縮20%（スキルCD-20%）',
+  },
+  eq_assassin_fang: {
+    id: 'eq_assassin_fang',
+    name: '影狼の双牙',
+    price: 115,
+    stats: { might: 14, intelligence: 4 },
+    passive: { critChance: 0.25, critMult: 1.55 },
+    effectLabel: '急所25%（1.55倍クリティカル）',
+  },
+  eq_aegis_charm: {
+    id: 'eq_aegis_charm',
+    name: '聖守護の護符',
+    price: 120,
+    stats: { vitality: 10, charm: 10, intelligence: 4 },
+    passive: { emergencyShieldRatio: 0.28 },
+    effectLabel: '緊急障壁（HP35%以下で28%回復/戦1回）',
+  },
+  eq_warlord_helm: {
+    id: 'eq_warlord_helm',
+    name: '不屈の戦兜',
+    price: 85,
+    stats: { vitality: 8, might: 6, leadership: 6 },
+    passive: { dmgReducePct: 0.12 },
+    effectLabel: '鉄壁12%（被ダメージ12%軽減）',
+  },
+};
+
 export const FACTIONS = [
   {
     id: 'azure',

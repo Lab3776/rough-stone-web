@@ -6,8 +6,9 @@
 // ============================================================================
 
 import { TUNING } from '../config/tuning.js';
-import { TROOP_TYPES, ITEMS } from '../data/worldData.js';
+import { TROOP_TYPES, ITEMS, EQUIPMENT_CATALOG } from '../data/worldData.js';
 import { getProtagonistRankInfo, pushLog } from '../core/state.js';
+import { syncGeneralDerivedStats } from '../core/stats.js';
 
 export function getFactionIncomePerCycle(state, factionId) {
   let sum = 0;
@@ -256,4 +257,100 @@ export function tryRecruitGeneral(state, generalId) {
   gen.status = 'alive';
   pushLog(state, `【登用】在野武将 ${gen.name} を${state.factions[state.playerFactionId].name}へ登用！（編成画面から編入可能）`, 'good');
   return { ok: true, general: gen };
+}
+
+// ----------------------------------------------------------------------------
+// MOBA Free-Slot Equipment (Buy at Allied Base, Equip/Unequip, Rank Distribution)
+// ----------------------------------------------------------------------------
+export function getEquipManageableGenerals(state) {
+  const protag = state.generals[state.protagonist.generalId];
+  const distTargets = getDistributionTargets(state);
+  const list = [];
+  if (protag && protag.status !== 'dead') list.push(protag);
+  for (const g of distTargets) {
+    if (!list.some((x) => x.id === g.id)) list.push(g);
+  }
+  return list;
+}
+
+export function canManageGeneralEquipment(state, generalId) {
+  return getEquipManageableGenerals(state).some((g) => g.id === generalId);
+}
+
+export function tryBuyEquipment(state, equipId) {
+  if (!isAtAlliedBase(state)) {
+    return { ok: false, error: '装備の購入は味方拠点に滞在中のみ実行できます（戦闘中・野外は不可）。' };
+  }
+  const eq = EQUIPMENT_CATALOG[equipId];
+  if (!eq) return { ok: false, error: '不明な装備アイテムです。' };
+  const useFactionFund = state.mode === 'king';
+  const wallet = useFactionFund ? state.factions[state.playerFactionId].treasury : state.protagonist.personalGold;
+  if (wallet < eq.price) {
+    return { ok: false, error: `${useFactionFund ? '勢力資金' : '個人金'}が不足しています（必要 ${eq.price}G / 所持 ${wallet}G）` };
+  }
+  if (useFactionFund) {
+    state.factions[state.playerFactionId].treasury -= eq.price;
+  } else {
+    state.protagonist.personalGold -= eq.price;
+  }
+  if (!Array.isArray(state.protagonist.equipmentBag)) state.protagonist.equipmentBag = [];
+  state.protagonist.equipmentBag.push(eq.id);
+  pushLog(state, `【装備購入】「${eq.name}」を購入（${useFactionFund ? '勢力' : '個人'} -${eq.price}G）`, 'good');
+  return { ok: true, equipment: eq };
+}
+
+export function tryEquipFromBag(state, generalId, equipId) {
+  if (!isAtAlliedBase(state)) {
+    return { ok: false, error: '装備の付け替え・配布は味方拠点に滞在中のみ実行できます。' };
+  }
+  if (!canManageGeneralEquipment(state, generalId)) {
+    return { ok: false, error: '現在の階級ではこの武将へ装備を配布できません（小隊長以上で部下へ配布可）。' };
+  }
+  const gen = state.generals[generalId];
+  const eq = EQUIPMENT_CATALOG[equipId];
+  if (!gen || !eq) return { ok: false, error: '対象の武将または装備が見つかりません。' };
+
+  const bag = state.protagonist.equipmentBag || [];
+  const bagIdx = bag.indexOf(equipId);
+  if (bagIdx === -1) return { ok: false, error: `「${eq.name}」を所持していません。` };
+
+  if (!Array.isArray(gen.equipment)) gen.equipment = [];
+  const maxSlots = TUNING.domestic.equipmentMaxSlots || 4;
+  if (gen.equipment.length >= maxSlots) {
+    return { ok: false, error: `${gen.name} の装備枠が満杯です（最大${maxSlots}枠）。先に外してください。` };
+  }
+
+  bag.splice(bagIdx, 1);
+  gen.equipment.push(eq.id);
+  syncGeneralDerivedStats(gen, { keepHpRatio: true });
+
+  let loyaltyGain = 0;
+  if (!gen.isProtagonist) {
+    loyaltyGain = TUNING.domestic.equipmentDistributeLoyaltyGain || 6;
+    gen.loyalty = Math.min(100, (gen.loyalty ?? 60) + loyaltyGain);
+    pushLog(state, `【装備配布】${gen.name} へ「${eq.name}」を配布装備（忠誠+${loyaltyGain} → ${gen.loyalty}）`, 'good');
+  } else {
+    pushLog(state, `【装備変更】${gen.name} に「${eq.name}」を装備した。`, 'good');
+  }
+  return { ok: true, equipment: eq, general: gen, loyaltyGain };
+}
+
+export function tryUnequipToBag(state, generalId, slotIndex) {
+  if (!isAtAlliedBase(state)) {
+    return { ok: false, error: '装備の取り外しは味方拠点に滞在中のみ実行できます。' };
+  }
+  if (!canManageGeneralEquipment(state, generalId)) {
+    return { ok: false, error: '現在の階級ではこの武将の装備を変更できません。' };
+  }
+  const gen = state.generals[generalId];
+  if (!gen || !Array.isArray(gen.equipment) || slotIndex < 0 || slotIndex >= gen.equipment.length) {
+    return { ok: false, error: '対象のスロットに装備がありません。' };
+  }
+  const [removedId] = gen.equipment.splice(slotIndex, 1);
+  if (!Array.isArray(state.protagonist.equipmentBag)) state.protagonist.equipmentBag = [];
+  state.protagonist.equipmentBag.push(removedId);
+  syncGeneralDerivedStats(gen, { keepHpRatio: true });
+  const eq = EQUIPMENT_CATALOG[removedId];
+  pushLog(state, `【装備解除】${gen.name} から「${eq?.name || removedId}」を外した。`, 'info');
+  return { ok: true, equipment: eq, general: gen };
 }

@@ -5,21 +5,25 @@
 // ============================================================================
 
 import { TUNING } from '../config/tuning.js';
-import { TROOP_TYPES, ITEMS } from '../data/worldData.js';
+import { TROOP_TYPES, ITEMS, EQUIPMENT_CATALOG } from '../data/worldData.js';
 import { getProtagonistRankInfo } from '../core/state.js';
-import { formatGrowthSummary } from '../core/stats.js';
+import { formatGrowthSummary, getEffectiveGeneralStats, STAT_KEYS, STAT_META } from '../core/stats.js';
 import {
   getFactionIncomePerCycle,
   getDailyPersonalSalary,
   isAtAlliedBase,
   getReplenishableGenerals,
   getDistributionTargets,
+  getEquipManageableGenerals,
   getReplenishCost,
   tryReplenishGeneral,
   tryBuyItem,
   tryUseMedicineOnSelf,
   tryDistributeItem,
   tryDistributeGold,
+  tryBuyEquipment,
+  tryEquipFromBag,
+  tryUnequipToBag,
   canRecruitWanderer,
   tryRecruitGeneral,
 } from '../sim/domesticSim.js';
@@ -28,6 +32,7 @@ export function mountDomesticScreen(root, app) {
   const { state } = app;
   let feedback = '';
   let feedbackErr = false;
+  let selectedEquipGenId = state.protagonist.generalId;
 
   const render = () => {
     const rank = getProtagonistRankInfo(state);
@@ -37,6 +42,18 @@ export function mountDomesticScreen(root, app) {
     const atBase = isAtAlliedBase(state);
     const replenishable = getReplenishableGenerals(state);
     const distTargets = getDistributionTargets(state);
+    const equipManageable = getEquipManageableGenerals(state);
+    if (!equipManageable.some((g) => g.id === selectedEquipGenId) && equipManageable.length > 0) {
+      selectedEquipGenId = equipManageable[0].id;
+    }
+    const equipTarget = state.generals[selectedEquipGenId] || equipManageable[0];
+    const equipTargetEff = equipTarget ? getEffectiveGeneralStats(equipTarget) : null;
+    const bag = state.protagonist.equipmentBag || [];
+    const maxEqSlots = TUNING.domestic.equipmentMaxSlots || 4;
+    const formatEqStats = (stObj) =>
+      STAT_KEYS.filter((k) => stObj?.[k])
+        .map((k) => `${STAT_META[k].short}+${stObj[k]}`)
+        .join(' ');
     const wanderers = Object.values(state.generals).filter((g) => g.factionId === null);
     const canRecruit = canRecruitWanderer(state);
     const dailySalary = getDailyPersonalSalary(state);
@@ -83,13 +100,18 @@ export function mountDomesticScreen(root, app) {
                       <canvas width="40" height="50" data-portrait="${g.spriteKey}"></canvas>
                       <div class="general-meta">
                         <strong>${g.name} <span class="badge">Lv.${g.level}</span> <span class="badge">${tr.name} ${g.soldiers}/${tr.maxCount}</span></strong>
-                        <div class="stat-five-row" data-dom-stats="${g.id}">
-                          <span class="stat-tag stat-might">武<strong>${g.might}</strong></span>
-                          <span class="stat-tag stat-lead">統<strong>${g.leadership}</strong></span>
-                          <span class="stat-tag stat-int">知<strong>${g.intelligence}</strong></span>
-                          <span class="stat-tag stat-charm">魅<strong>${g.charm}</strong></span>
-                          <span class="stat-tag stat-vit">体<strong>${g.vitality}</strong></span>
-                        </div>
+                        ${(() => {
+                          const eff = getEffectiveGeneralStats(g);
+                          const fmtStat = (k, cls) =>
+                            `<span class="stat-tag ${cls}">${STAT_META[k].short}<strong>${eff[k]}</strong>${eff.eqStats[k] ? `<small style="color:#ffe285;">(+${eff.eqStats[k]})</small>` : ''}</span>`;
+                          return `<div class="stat-five-row" data-dom-stats="${g.id}">
+                            ${fmtStat('might', 'stat-might')}
+                            ${fmtStat('leadership', 'stat-lead')}
+                            ${fmtStat('intelligence', 'stat-int')}
+                            ${fmtStat('charm', 'stat-charm')}
+                            ${fmtStat('vitality', 'stat-vit')}
+                          </div>`;
+                        })()}
                         <div class="growth-row" data-dom-growth="${g.id}">
                           <span class="muted" style="font-size:10.5px;">成長:</span>
                           ${formatGrowthSummary(g.growthRates)
@@ -120,8 +142,109 @@ export function mountDomesticScreen(root, app) {
             </div>
           </div>
 
-          <!-- Column 2: Personal Items, Distribution & Wandering General Recruitment -->
+          <!-- Column 2: MOBA Equipment Shop/Slots, Personal Items & Recruitment -->
           <div style="display:flex;flex-direction:column;gap:14px;">
+            <div class="card" id="moba-equip-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+                <h2>MOBA式装備（自由${maxEqSlots}枠・拠点限定）</h2>
+                ${atBase ? '<span class="badge badge-green">拠点ショップ利用可</span>' : '<span class="badge badge-red">野外・購入不可</span>'}
+              </div>
+              <p class="muted" style="margin:0;">
+                部位制限なしの自由${maxEqSlots}枠。能力上乗せ＋特殊効果が付与されます。戦闘中は購入不可。${
+                  distTargets.length > 0
+                    ? '対象武将を切り替えて部下・配下へ装備配布できます。'
+                    : '足軽組頭は自分の装備のみ管理可能（小隊長以上で部下へ配布解放）。'
+                }
+              </p>
+
+              <!-- Target General Selector & Equipped Slots -->
+              ${
+                equipTarget
+                  ? `
+                  <div class="equip-target-panel" id="equip-target-panel">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:space-between;">
+                      <label style="font-size:12px;color:#b8cbe8;">
+                        装備対象:
+                        <select class="ui-select" id="equip-target-select">
+                          ${equipManageable
+                            .map(
+                              (g) =>
+                                `<option value="${g.id}" ${g.id === equipTarget.id ? 'selected' : ''}>${g.name} (${(g.equipment || []).length}/${maxEqSlots}枠)</option>`
+                            )
+                            .join('')}
+                        </select>
+                      </label>
+                      <span class="muted" id="equip-target-combat" style="font-size:11.5px;">
+                        実効 HP:${equipTarget.maxHp} 攻:${equipTarget.atk} 防:${equipTarget.def}
+                        （武${equipTargetEff.might} 統${equipTargetEff.leadership} 知${equipTargetEff.intelligence} 魅${equipTargetEff.charm} 体${equipTargetEff.vitality}）
+                      </span>
+                    </div>
+
+                    <div class="equip-slots-row" id="equip-slots-row">
+                      ${Array.from({ length: maxEqSlots }, (_, idx) => {
+                        const eqId = (equipTarget.equipment || [])[idx];
+                        const eq = eqId ? EQUIPMENT_CATALOG[eqId] : null;
+                        if (!eq) {
+                          return `<div class="equip-slot empty">枠${idx + 1}: 空き</div>`;
+                        }
+                        return `<div class="equip-slot filled" data-equipped-id="${eq.id}">
+                          <div><strong>${eq.name}</strong> <span class="muted" style="font-size:10.5px;">${formatEqStats(eq.stats)}</span></div>
+                          <div class="muted" style="font-size:10px;color:#ffe299;">${eq.effectLabel}</div>
+                          <button type="button" class="btn btn-sm btn-danger" style="min-height:24px;padding:2px 7px;font-size:11px;margin-top:3px;" data-unequip-slot="${equipTarget.id}:${idx}" ${atBase ? '' : 'disabled'}>外す</button>
+                        </div>`;
+                      }).join('')}
+                    </div>
+                  </div>
+                  `
+                  : ''
+              }
+
+              <!-- Owned Equipment Bag -->
+              <div style="border-top:1px solid var(--border-subtle);padding-top:8px;">
+                <div style="font-size:12px;font-weight:700;margin-bottom:5px;">所持装備バッグ（${bag.length}個）</div>
+                <div style="display:flex;flex-wrap:wrap;gap:6px;" id="equip-bag-list">
+                  ${
+                    bag.length === 0
+                      ? '<span class="muted" style="font-size:11.5px;">バッグに未装備の装備はありません。下のショップで購入してください。</span>'
+                      : bag
+                          .map((eqId, idx) => {
+                            const eq = EQUIPMENT_CATALOG[eqId];
+                            if (!eq) return '';
+                            const actionLabel = equipTarget?.isProtagonist
+                              ? '装備する'
+                              : `${equipTarget?.name}へ配布`;
+                            return `<div class="equip-bag-chip" data-bag-item="${eq.id}" data-bag-idx="${idx}">
+                              <span><strong>${eq.name}</strong> <small class="muted">${formatEqStats(eq.stats)}</small></span>
+                              <button type="button" class="btn btn-sm btn-primary" style="min-height:24px;padding:2px 7px;font-size:11px;" data-equip-from-bag="${eq.id}" ${atBase ? '' : 'disabled'}>${actionLabel}</button>
+                            </div>`;
+                          })
+                          .join('')
+                  }
+                </div>
+              </div>
+
+              <!-- MOBA Equipment Shop Grid -->
+              <div style="border-top:1px solid var(--border-subtle);padding-top:8px;">
+                <div style="font-size:12px;font-weight:700;margin-bottom:6px;">拠点装備ショップ（能力＋特殊効果）</div>
+                <div class="equip-shop-grid" id="equip-shop-grid">
+                  ${Object.values(EQUIPMENT_CATALOG)
+                    .map(
+                      (eq) => `
+                      <div class="equip-shop-item">
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                          <strong>${eq.name}</strong>
+                          <button type="button" class="btn btn-sm btn-gold" style="min-height:26px;padding:3px 8px;font-size:11px;" data-buy-equip="${eq.id}" ${atBase ? '' : 'disabled'}>購入 ${eq.price}G</button>
+                        </div>
+                        <div style="font-size:11px;color:#9ed4ff;">${formatEqStats(eq.stats)}</div>
+                        <div style="font-size:10.5px;color:#ffe299;">${eq.effectLabel}</div>
+                      </div>
+                    `
+                    )
+                    .join('')}
+                </div>
+              </div>
+            </div>
+
             <div class="card">
               <h2>個人の所持品と配布（忠誠アップ）</h2>
               <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
@@ -276,6 +399,48 @@ export function mountDomesticScreen(root, app) {
         feedbackErr = !res.ok;
         feedback = res.ok ? `${res.general.name} を登用しました！` : res.error;
         if (res.ok) { app.sfx.capture(); app.autoSave(); }
+        render();
+      });
+    });
+
+    const targetSel = root.querySelector('#equip-target-select');
+    if (targetSel) {
+      targetSel.addEventListener('change', () => {
+        selectedEquipGenId = targetSel.value;
+        app.sfx.click();
+        render();
+      });
+    }
+
+    root.querySelectorAll('[data-buy-equip]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = tryBuyEquipment(state, btn.dataset.buyEquip);
+        feedbackErr = !res.ok;
+        feedback = res.ok ? `装備「${res.equipment.name}」を購入しました！` : res.error;
+        if (res.ok) { app.sfx.click(); app.autoSave(); }
+        render();
+      });
+    });
+
+    root.querySelectorAll('[data-equip-from-bag]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = tryEquipFromBag(state, selectedEquipGenId, btn.dataset.equipFromBag);
+        feedbackErr = !res.ok;
+        feedback = res.ok
+          ? `${res.general.name} に「${res.equipment.name}」を装備しました${res.loyaltyGain ? `（配布忠誠+${res.loyaltyGain}）` : ''}！`
+          : res.error;
+        if (res.ok) { app.sfx.levelup(); app.autoSave(); }
+        render();
+      });
+    });
+
+    root.querySelectorAll('[data-unequip-slot]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [gid, slotStr] = btn.dataset.unequipSlot.split(':');
+        const res = tryUnequipToBag(state, gid, Number(slotStr));
+        feedbackErr = !res.ok;
+        feedback = res.ok ? `${res.general.name} から「${res.equipment.name}」を外しました。` : res.error;
+        if (res.ok) { app.sfx.click(); app.autoSave(); }
         render();
       });
     });

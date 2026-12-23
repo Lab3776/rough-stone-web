@@ -46,6 +46,7 @@ export function createInitialState(mode = 'protagonist') {
         xp: 0,
         nextXp: scaledNextXp,
         unspentStatPoints: 0,
+        equipment: [],
         status: 'alive', // 'alive' | 'injured' | 'captured' | 'dead'
         injuryDays: 0,
         capturedBy: null,
@@ -167,6 +168,7 @@ export function createInitialState(mode = 'protagonist') {
         rations: 2,
         warhorse: 0,
       },
+      equipmentBag: [],
       activeOrder: isKingMode
         ? null
         : {

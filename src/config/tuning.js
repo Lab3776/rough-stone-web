@@ -162,6 +162,8 @@ export const TUNING = {
       rations: 40,
       warhorse: 130,
     },
+    equipmentMaxSlots: 4,
+    equipmentDistributeLoyaltyGain: 6,
     giftLoyaltyGain: 14,
     goldGiftAmount: 40,
     goldGiftLoyaltyGain: 9,

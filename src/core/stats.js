@@ -5,6 +5,7 @@
 // ============================================================================
 
 import { TUNING } from '../config/tuning.js';
+import { EQUIPMENT_CATALOG } from '../data/worldData.js';
 
 export const STAT_KEYS = ['might', 'leadership', 'intelligence', 'charm', 'vitality'];
 
@@ -42,43 +43,96 @@ export function formatGrowthSummary(growthRates) {
 }
 
 /**
- * Computes derived combat stats (maxHp, atk, def, magicAtk) from the 5 core stats
- * plus any equipped item bonuses (wired in Req 5).
+ * Sums stat bonuses and special passives from all equipped MOBA free-slot items.
  */
-export function computeGeneralDerivedStats(general) {
-  const f = TUNING.stats;
-  const might = Math.max(1, Number(general.might) || 30);
-  const leadership = Math.max(1, Number(general.leadership) || 30);
-  const intelligence = Math.max(1, Number(general.intelligence) || 30);
-  const charm = Math.max(1, Number(general.charm) || 30);
-  const vitality = Math.max(1, Number(general.vitality) || 30);
+export function getEquipmentBonuses(general) {
+  const stats = { might: 0, leadership: 0, intelligence: 0, charm: 0, vitality: 0 };
+  const passives = {
+    lifesteal: 0,
+    thorns: 0,
+    troopAuraAtk: 0,
+    moveSpeedPct: 0,
+    cdrPct: 0,
+    critChance: 0,
+    critMult: 1.0,
+    emergencyShieldRatio: 0,
+    dmgReducePct: 0,
+  };
+  for (const eqId of general?.equipment || []) {
+    const eq = EQUIPMENT_CATALOG[eqId];
+    if (!eq) continue;
+    for (const k of STAT_KEYS) {
+      if (eq.stats?.[k]) stats[k] += eq.stats[k];
+    }
+    const p = eq.passive || {};
+    if (p.lifesteal) passives.lifesteal += p.lifesteal;
+    if (p.thorns) passives.thorns += p.thorns;
+    if (p.troopAuraAtk) passives.troopAuraAtk += p.troopAuraAtk;
+    if (p.moveSpeedPct) passives.moveSpeedPct += p.moveSpeedPct;
+    if (p.cdrPct) passives.cdrPct = Math.min(0.45, passives.cdrPct + p.cdrPct);
+    if (p.critChance) {
+      passives.critChance = Math.min(0.75, passives.critChance + p.critChance);
+      passives.critMult = Math.max(passives.critMult, p.critMult || 1.5);
+    }
+    if (p.emergencyShieldRatio) {
+      passives.emergencyShieldRatio = Math.max(passives.emergencyShieldRatio, p.emergencyShieldRatio);
+    }
+    if (p.dmgReducePct) {
+      passives.dmgReducePct = Math.min(0.4, passives.dmgReducePct + p.dmgReducePct);
+    }
+  }
+  return { stats, passives };
+}
 
-  const maxHp = Math.round(f.baseHp + vitality * f.hpPerVitality + might * f.hpPerMight);
-  const atk = Math.round(f.baseAtk + might * f.atkPerMight + intelligence * f.atkPerInt);
-  const def = Math.round(f.baseDef + vitality * f.defPerVitality + leadership * f.defPerLeadership);
-  const magicAtk = Math.round(f.baseAtk + intelligence * f.magicAtkPerInt + charm * f.magicAtkPerCharm);
-
-  return { maxHp, atk, def, magicAtk };
+export function getEffectiveGeneralStats(general) {
+  const eq = getEquipmentBonuses(general);
+  return {
+    might: Math.max(1, (Number(general?.might) || 30) + eq.stats.might),
+    leadership: Math.max(1, (Number(general?.leadership) || 30) + eq.stats.leadership),
+    intelligence: Math.max(1, (Number(general?.intelligence) || 30) + eq.stats.intelligence),
+    charm: Math.max(1, (Number(general?.charm) || 30) + eq.stats.charm),
+    vitality: Math.max(1, (Number(general?.vitality) || 30) + eq.stats.vitality),
+    eqStats: eq.stats,
+    passives: eq.passives,
+  };
 }
 
 /**
- * Computes soldier HP/ATK/DEF driven by the commanding general's stats (primarily leadership),
+ * Computes derived combat stats (maxHp, atk, def, magicAtk) from the 5 core stats
+ * plus any equipped MOBA item bonuses.
+ */
+export function computeGeneralDerivedStats(general) {
+  const f = TUNING.stats;
+  const eff = getEffectiveGeneralStats(general);
+
+  const maxHp = Math.round(f.baseHp + eff.vitality * f.hpPerVitality + eff.might * f.hpPerMight);
+  const atk = Math.round(f.baseAtk + eff.might * f.atkPerMight + eff.intelligence * f.atkPerInt);
+  const def = Math.round(f.baseDef + eff.vitality * f.defPerVitality + eff.leadership * f.defPerLeadership);
+  const magicAtk = Math.round(f.baseAtk + eff.intelligence * f.magicAtkPerInt + eff.charm * f.magicAtkPerCharm);
+
+  return { maxHp, atk, def, magicAtk, passives: eff.passives, eqStats: eff.eqStats };
+}
+
+/**
+ * Computes soldier HP/ATK/DEF driven by the commanding general's effective stats (primarily leadership),
  * completely independent of general.level (no per-soldier XP).
  */
 export function computeSoldierStatsForGeneral(general, troopDef) {
   const s = TUNING.stats.soldierScaling;
-  const lead = Math.max(1, Number(general?.leadership) || 40);
-  const might = Math.max(1, Number(general?.might) || 40);
-  const charm = Math.max(1, Number(general?.charm) || 40);
-  const vit = Math.max(1, Number(general?.vitality) || 40);
-  const intel = Math.max(1, Number(general?.intelligence) || 40);
+  const eff = getEffectiveGeneralStats(general);
+  const lead = eff.leadership;
+  const might = eff.might;
+  const charm = eff.charm;
+  const vit = eff.vitality;
+  const intel = eff.intelligence;
 
   const isMagicTroop = troopDef?.damageType === 'magic' || troopDef?.id === 'mage';
   const hpMult = s.baseScale + lead * s.hpLeadershipFactor + charm * s.hpCharmFactor;
   const atkMult =
-    s.baseScale +
-    lead * s.atkLeadershipFactor +
-    (isMagicTroop ? intel * s.atkIntFactorForMagic : might * s.atkMightFactor);
+    (s.baseScale +
+      lead * s.atkLeadershipFactor +
+      (isMagicTroop ? intel * s.atkIntFactorForMagic : might * s.atkMightFactor)) *
+    (1 + (eff.passives.troopAuraAtk || 0));
   const defMult = s.baseScale + lead * s.defLeadershipFactor + vit * s.defVitalityFactor;
 
   const prefAtk =

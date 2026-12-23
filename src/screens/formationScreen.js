@@ -4,9 +4,16 @@
 // ============================================================================
 
 import { TUNING } from '../config/tuning.js';
-import { TROOP_TYPES } from '../data/worldData.js';
+import { TROOP_TYPES, EQUIPMENT_CATALOG } from '../data/worldData.js';
 import { getSquadCostCap, getSquadCurrentCost, getProtagonistRankInfo } from '../core/state.js';
-import { formatGrowthSummary, applyManualStatAllocation, computeSoldierStatsForGeneral, STAT_KEYS, STAT_META } from '../core/stats.js';
+import {
+  formatGrowthSummary,
+  applyManualStatAllocation,
+  computeSoldierStatsForGeneral,
+  getEffectiveGeneralStats,
+  STAT_KEYS,
+  STAT_META,
+} from '../core/stats.js';
 import {
   getEditableSquadIds,
   canEditGeneralInSquad,
@@ -107,14 +114,29 @@ export function mountFormationScreen(root, app) {
                           ${matched ? '<span class="badge badge-green">得意一致!</span>' : `<span class="badge">得意:${pref.name}</span>`}
                           ${statusLabel}
                         </div>
-                        <div class="stat-five-row" data-stats-5="${gid}">
-                          <span class="stat-tag stat-might">武<strong>${g.might}</strong></span>
-                          <span class="stat-tag stat-lead">統<strong>${g.leadership}</strong></span>
-                          <span class="stat-tag stat-int">知<strong>${g.intelligence}</strong></span>
-                          <span class="stat-tag stat-charm">魅<strong>${g.charm}</strong></span>
-                          <span class="stat-tag stat-vit">体<strong>${g.vitality}</strong></span>
-                          <span class="muted" style="font-size:11px;">兵${g.soldiers}/${tr.maxCount} | 好戦${g.aggression} 忠誠${g.loyalty}</span>
-                        </div>
+                        ${(() => {
+                          const eff = getEffectiveGeneralStats(g);
+                          const fmt = (k, cls) =>
+                            `<span class="stat-tag ${cls}">${STAT_META[k].short}<strong>${eff[k]}</strong>${eff.eqStats[k] ? `<small style="color:#ffe285;">(+${eff.eqStats[k]})</small>` : ''}</span>`;
+                          return `<div class="stat-five-row" data-stats-5="${gid}">
+                            ${fmt('might', 'stat-might')}
+                            ${fmt('leadership', 'stat-lead')}
+                            ${fmt('intelligence', 'stat-int')}
+                            ${fmt('charm', 'stat-charm')}
+                            ${fmt('vitality', 'stat-vit')}
+                            <span class="muted" style="font-size:11px;">兵${g.soldiers}/${tr.maxCount} | 好戦${g.aggression} 忠誠${g.loyalty}</span>
+                          </div>`;
+                        })()}
+                        ${
+                          (g.equipment || []).length > 0
+                            ? `<div class="growth-row" data-formation-equip="${gid}">
+                                <span class="muted" style="font-size:10.5px;">装備(${g.equipment.length}/${TUNING.domestic.equipmentMaxSlots}):</span>
+                                ${g.equipment
+                                  .map((eid) => `<span class="badge badge-gold">${EQUIPMENT_CATALOG[eid]?.name || eid}</span>`)
+                                  .join('')}
+                              </div>`
+                            : ''
+                        }
                         <div class="growth-row" data-growth-rates="${gid}" title="レベルアップ時の能力成長率（FE式）">
                           <span class="muted" style="font-size:11px;">成長傾向:</span>
                           ${formatGrowthSummary(g.growthRates)

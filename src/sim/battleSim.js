@@ -154,6 +154,9 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
         intelligence: gen.intelligence ?? 52,
         charm: gen.charm ?? 46,
         vitality: gen.vitality ?? 52,
+        equipment: Array.isArray(gen.equipment) ? [...gen.equipment] : [],
+        passives: { ...derived.passives },
+        shieldTriggered: false,
         growthRates: gen.growthRates ? { ...gen.growthRates } : { might: 55, leadership: 55, intelligence: 50, charm: 50, vitality: 55 },
         prefAtk,
         prefDef,
@@ -163,7 +166,11 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
         atk: Math.round(derived.atk * prefAtk),
         def: Math.round(derived.def * prefDef),
         magicAtk: Math.round(derived.magicAtk * prefAtk),
-        speed: TUNING.battle.generalMoveSpeed * tr.speed * (gen.isProtagonist ? TUNING.battle.protagonistSpeedBonus : 1),
+        speed:
+          TUNING.battle.generalMoveSpeed *
+          tr.speed *
+          (gen.isProtagonist ? TUNING.battle.protagonistSpeedBonus : 1) *
+          (1 + (derived.passives?.moveSpeedPct || 0)),
         range: getAttackRange(gen.troopType, true),
         attackCd: Math.random() * 0.35,
         hitFlash: 0,
@@ -380,15 +387,58 @@ export function allocateProtagonistBattleStat(battle, statKey) {
   return res;
 }
 
-function dealDamage(battle, attacker, target, mult = 1.0, forceKnockback = 0) {
+function dealDamage(battle, attacker, target, mult = 1.0, forceKnockback = 0, options = {}) {
   if (!target.alive) return 0;
   const tri = getTriangleMultiplier(attacker.troopType, target.troopType);
   const buff = attacker.atkBuffTimer > 0 ? attacker.atkBuffMult : 1.0;
-  const raw = attacker.atk * buff * mult * tri.mult - target.def * 0.42;
+
+  // MOBA equipment passives: critical strike, damage reduction, lifesteal, thorns, emergency shield
+  const atkPassives = attacker.passives || {};
+  const defPassives = target.passives || {};
+  let isCrit = false;
+  let critFactor = 1.0;
+  if (atkPassives.critChance > 0 && Math.random() < atkPassives.critChance) {
+    isCrit = true;
+    critFactor = atkPassives.critMult || 1.5;
+  }
+  const reduceFactor = Math.max(0.5, 1 - (defPassives.dmgReducePct || 0));
+
+  const raw = (attacker.atk * buff * mult * tri.mult * critFactor - target.def * 0.42) * reduceFactor;
   const dmg = Math.max(3, Math.round(raw * (0.9 + Math.random() * 0.2)));
 
   target.hp -= dmg;
   target.hitFlash = TUNING.battle.hitFlashSec;
+
+  // Lifesteal passive
+  if (atkPassives.lifesteal > 0 && attacker.alive && !options.isReflect) {
+    const heal = Math.max(1, Math.round(dmg * atkPassives.lifesteal));
+    attacker.hp = Math.min(attacker.maxHp, attacker.hp + heal);
+  }
+
+  // Emergency shield passive (triggers once when HP drops below 35%)
+  if (
+    target.hp > 0 &&
+    !target.shieldTriggered &&
+    defPassives.emergencyShieldRatio > 0 &&
+    target.hp <= target.maxHp * 0.35
+  ) {
+    target.shieldTriggered = true;
+    const shieldHeal = Math.round(target.maxHp * defPassives.emergencyShieldRatio);
+    target.hp = Math.min(target.maxHp, target.hp + shieldHeal);
+    addEffect(battle, { type: 'ring', x: target.x, y: target.y - 16, radius: 56, color: '#63e6ff', life: 0.45, maxLife: 0.45 });
+    addPopup(battle, target.x, target.y - 60, `聖障壁 +${shieldHeal}`, '#7cf2ff', 1.2);
+  }
+
+  // Thorns passive (reflect melee hits)
+  if (!options.isReflect && !options.isRanged && defPassives.thorns > 0 && attacker.alive) {
+    const reflectDmg = Math.max(2, Math.round(dmg * defPassives.thorns));
+    attacker.hp -= reflectDmg;
+    addPopup(battle, attacker.x, attacker.y - 44, `反射${reflectDmg}`, '#ffaa66', 0.9);
+    if (attacker.hp <= 0) {
+      attacker.hp = 0;
+      attacker.alive = false;
+    }
+  }
 
   if (forceKnockback > 0) {
     const dx = target.x - attacker.x;
@@ -398,16 +448,17 @@ function dealDamage(battle, attacker, target, mult = 1.0, forceKnockback = 0) {
     target.y = clamp(target.y + (dy / d) * forceKnockback, 40, TUNING.battle.arenaHeight - 40);
   }
 
-  const color =
-    tri.tag === 'strong'
-      ? '#ffdf5e'
-      : tri.tag === 'weak'
-      ? '#9db0c9'
-      : attacker.side === 'ally'
-      ? '#74d1ff'
-      : '#ff7e8a';
-  const label = tri.tag === 'strong' ? `${dmg}!` : `${dmg}`;
-  addPopup(battle, target.x + (Math.random() - 0.5) * 16, target.y - 36, label, color, tri.tag === 'strong' ? 1.18 : 0.95);
+  const color = isCrit
+    ? '#ff9d2e'
+    : tri.tag === 'strong'
+    ? '#ffdf5e'
+    : tri.tag === 'weak'
+    ? '#9db0c9'
+    : attacker.side === 'ally'
+    ? '#74d1ff'
+    : '#ff7e8a';
+  const label = isCrit ? `${dmg} CRIT!` : tri.tag === 'strong' ? `${dmg}!` : `${dmg}`;
+  addPopup(battle, target.x + (Math.random() - 0.5) * 16, target.y - 36, label, color, isCrit ? 1.28 : tri.tag === 'strong' ? 1.18 : 0.95);
 
   if (target.hp <= 0) {
     target.hp = 0;
@@ -464,9 +515,11 @@ function executeProtagonistAction(battle, protag) {
   const req = battle.input.skillRequested;
   battle.input.skillRequested = null;
 
+  const cdrMult = 1 - (protag.passives?.cdrPct || 0);
+
   if (req === 'cleave' && battle.skillCooldowns.cleave <= 0) {
     const sk = TUNING.battle.skills.cleave;
-    battle.skillCooldowns.cleave = sk.cooldownSec;
+    battle.skillCooldowns.cleave = sk.cooldownSec * cdrMult;
     addEffect(battle, {
       type: 'ring',
       x: protag.x,
@@ -492,7 +545,7 @@ function executeProtagonistAction(battle, protag) {
 
   if (req === 'dash' && battle.skillCooldowns.dash <= 0) {
     const sk = TUNING.battle.skills.dash;
-    battle.skillCooldowns.dash = sk.cooldownSec;
+    battle.skillCooldowns.dash = sk.cooldownSec * cdrMult;
     let dx = battle.input.moveX;
     let dy = battle.input.moveY;
     if (Math.hypot(dx, dy) < 0.2) {
@@ -542,7 +595,7 @@ function executeProtagonistAction(battle, protag) {
 
   if (req === 'rally' && battle.skillCooldowns.rally <= 0) {
     const sk = TUNING.battle.skills.rally;
-    battle.skillCooldowns.rally = sk.cooldownSec;
+    battle.skillCooldowns.rally = sk.cooldownSec * cdrMult;
     addEffect(battle, {
       type: 'ring',
       x: protag.x,
@@ -852,11 +905,11 @@ export function stepBattleSim(battle, rawDt) {
           addEffect(battle, { type: 'burst', x: p.tx, y: p.ty, radius: 52, color: '#ff8a2b', life: 0.3, maxLife: 0.3 });
           for (const u of aliveUnits) {
             if (u.side !== attacker.side && dist(u.x, u.y, p.tx, p.ty) <= 56) {
-              dealDamage(battle, attacker, u, 0.85, 16);
+              dealDamage(battle, attacker, u, 0.85, 16, { isRanged: true });
             }
           }
         } else {
-          dealDamage(battle, attacker, target, TUNING.battle.arrowDamageScale, 0);
+          dealDamage(battle, attacker, target, TUNING.battle.arrowDamageScale, 0, { isRanged: true });
         }
       }
       battle.projectiles.splice(i, 1);
