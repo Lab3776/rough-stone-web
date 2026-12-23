@@ -152,6 +152,28 @@ export const TUNING = {
     aiRecklessAggression: 72,
     aiRecklessMaxInt: 45,
     aiDisobeyDefendChance: 0.55,
+    // Tactical Order Retreat, Rearguard (殿) & Solo Escape
+    retreat: {
+      escapeEdgeMargin: 86,         // px from left or bottom edge = ally escape zone
+      retreatSpeedBoost: 1.08,
+      disobeyHighAggression: 74,
+      disobeyLowInt: 42,
+      disobeyHighChance: 0.85,      // reckless low-int generals (e.g., Garrick) ignore retreat
+      disobeyMedChance: 0.35,
+      recklessOnlyFinishSec: 3.5,   // end battle shortly after all obeying units escaped
+      soloEscapeMinElapsedSec: 1.0,
+      soloEscapeAbandonLossRate: 0.28,
+      // Penalties (代償)
+      retreatMeritPenalty: 8,
+      retreatEvalPenalty: 10,
+      retreatLoyaltyPenalty: 4,
+      rearguardMeritBonus: 10,      // 殿成功時は功績+・忠誠+・評価低下軽減
+      rearguardEvalPenalty: 4,
+      rearguardLoyaltyBonus: 5,
+      soloEscapeMeritPenalty: 18,
+      soloEscapeEvalPenalty: 22,
+      soloEscapeLoyaltyPenalty: 14,
+    },
   },
 
   // --------------------------------------------------------------------------

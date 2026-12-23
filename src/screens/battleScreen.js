@@ -7,13 +7,12 @@ import { TUNING } from '../config/tuning.js';
 import {
   createBattleInstance,
   stepBattleSim,
-  forceFinishBattle,
   allocateProtagonistBattleStat,
 } from '../sim/battleSim.js';
 import { STAT_KEYS, STAT_META } from '../core/stats.js';
 import { BattleRenderer } from '../render/battleRenderer.js';
 import { applyFieldKnockback } from '../sim/fieldSim.js';
-import { computeBattleGoldBonus } from '../sim/battleResolution.js';
+import { computeBattleGoldBonus, computeRetreatConsequences } from '../sim/battleResolution.js';
 
 export function mountBattleScreen(root, app) {
   const { state } = app;
@@ -57,14 +56,14 @@ export function mountBattleScreen(root, app) {
           </div>
         </div>
 
-        <!-- Tactical Orders (SPEC §2: おまかせ / 攻めろ / 守れ ONLY) + Auto Toggle + Retreat -->
+        <!-- Tactical Orders (RS-0002: まかせる / 攻撃 / 守る / 撤退 — NO instant-end button) -->
         <div class="battle-orders-bar">
-          <button type="button" class="btn btn-sm btn-ghost btn-active" data-order="auto" id="ord-auto">おまかせ</button>
-          <button type="button" class="btn btn-sm btn-ghost" data-order="attack" id="ord-attack">攻めろ</button>
-          <button type="button" class="btn btn-sm btn-ghost" data-order="defend" id="ord-defend">守れ</button>
+          <button type="button" class="btn btn-sm btn-ghost btn-active" data-order="auto" id="ord-auto">まかせる</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-order="attack" id="ord-attack">攻撃</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-order="defend" id="ord-defend">守る</button>
+          <button type="button" class="btn btn-sm btn-danger" data-order="retreat" id="ord-retreat">撤退</button>
           <button type="button" class="btn btn-sm btn-secondary btn-active" id="btn-toggle-auto">主人公オート: ON</button>
           <button type="button" class="btn btn-sm btn-ghost" id="btn-battle-help">?</button>
-          <button type="button" class="btn btn-sm btn-danger" id="btn-retreat">撤退</button>
         </div>
 
         <div class="battle-event-banner hidden" id="battle-event-banner"></div>
@@ -138,13 +137,16 @@ export function mountBattleScreen(root, app) {
   resize();
   window.addEventListener('resize', resize);
 
-  // Order buttons
+  // Order buttons (まかせる / 攻撃 / 守る / 撤退 — retreat moves squad to edge under pursuit!)
   const orderBtns = root.querySelectorAll('[data-order]');
   orderBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
       app.sfx.click();
       battle.order = btn.dataset.order;
       orderBtns.forEach((b) => b.classList.toggle('btn-active', b === btn));
+      if (battle.order === 'retreat') {
+        app.toast('撤退命令！味方が左下の離脱ラインへ向かいます（主人公手動で殿も可能）');
+      }
     });
   });
 
@@ -161,12 +163,6 @@ export function mountBattleScreen(root, app) {
   root.querySelector('#btn-battle-help').addEventListener('click', () => {
     app.sfx.click();
     app.openHelpModal();
-  });
-
-  // Retreat button
-  root.querySelector('#btn-retreat').addEventListener('click', () => {
-    app.sfx.click();
-    forceFinishBattle(battle, 'retreat');
   });
 
   // MOBA Virtual Joystick (works with both real mouse drag and real touch drag!)
@@ -322,6 +318,8 @@ export function mountBattleScreen(root, app) {
   const eventBanner = root.querySelector('#battle-event-banner');
   let shownDefects = 0;
   let shownLevelUps = 0;
+  let shownRetreatIgnores = 0;
+  let shownRearguard = false;
   let bannerTimer = 0;
 
   const tick = (now) => {
@@ -346,6 +344,18 @@ export function mountBattleScreen(root, app) {
         eventBanner.classList.remove('hidden');
         bannerTimer = 3.4;
       }
+    }
+    if (battle.retreatIgnoredGenerals.length > shownRetreatIgnores) {
+      const ignored = battle.retreatIgnoredGenerals[battle.retreatIgnoredGenerals.length - 1];
+      shownRetreatIgnores = battle.retreatIgnoredGenerals.length;
+      eventBanner.textContent = `【撤退無視】${ignored.name} が撤退命令を無視して敵陣へ突っ込んだ！`;
+      eventBanner.classList.remove('hidden');
+      bannerTimer = 3.6;
+    } else if (battle.rearguardPerformed && !shownRearguard) {
+      shownRearguard = true;
+      eventBanner.textContent = '【殿（しんがり）】主人公が最後尾で追撃を引き付け、味方の離脱を援護！';
+      eventBanner.classList.remove('hidden');
+      bannerTimer = 3.4;
     }
     if (bannerTimer > 0) {
       bannerTimer -= dt;
@@ -374,14 +384,20 @@ export function mountBattleScreen(root, app) {
       fpsAccum = 0;
     }
 
-    // Update HUD numbers
-    let aAlive = 0, eAlive = 0;
+    // Update HUD numbers (show on-field + escaped count when retreating)
+    let aField = 0, aEsc = 0, eAlive = 0;
     for (const u of battle.units) {
       if (!u.alive) continue;
-      if (u.side === 'ally') aAlive++;
-      else eAlive++;
+      if (u.side === 'ally') {
+        if (u.escaped) aEsc++;
+        else aField++;
+      } else if (!u.escaped) {
+        eAlive++;
+      }
     }
-    allyCountEl.textContent = `${battle.allyName}: ${aAlive}体`;
+    allyCountEl.textContent = aEsc > 0
+      ? `${battle.allyName}: 戦場${aField} / 離脱${aEsc}`
+      : `${battle.allyName}: ${aField}体`;
     enemyCountEl.textContent = `${battle.enemyName}: ${eAlive}体`;
     timerEl.textContent = `${Math.ceil(battle.timeRemaining)}秒`;
     pushFillEl.style.width = `${Math.round((battle.pushGauge + 100) * 0.5)}%`;
@@ -422,7 +438,13 @@ export function mountBattleScreen(root, app) {
       resultShown = true;
       const out = battle.outcome;
       const winText =
-        out.winner === 'ally'
+        out.reason === 'solo_escape'
+          ? '主人公単独逃走（味方を置いて離脱）'
+          : out.reason === 'rearguard_retreat'
+          ? '撤退完了（主人公が殿を務めた！）'
+          : out.reason === 'retreat'
+          ? '部隊撤退（自陣へ離脱）'
+          : out.winner === 'ally'
           ? '味方勝利！'
           : out.winner === 'enemy'
           ? '敗北（押し返された）'
@@ -430,6 +452,19 @@ export function mountBattleScreen(root, app) {
       resultTitle.textContent = winText;
       const defectLines = out.defectedGenerals.length
         ? `<br>寝返り発生: ${out.defectedGenerals.map((d) => `${d.name}(${d.toSide === 'ally' ? '味方へ' : '敵へ'})`).join('、')}`
+        : '';
+      const retreatConseq = computeRetreatConsequences(out);
+      const retreatLine = retreatConseq
+        ? `<div id="battle-result-retreat" style="margin-top:6px;padding:6px 8px;border-radius:7px;background:${
+            retreatConseq.kind === 'rearguard_retreat' ? 'rgba(59,158,255,0.16)' : 'rgba(255,71,87,0.16)'
+          };border:1px solid ${
+            retreatConseq.kind === 'rearguard_retreat' ? 'rgba(59,158,255,0.5)' : 'rgba(255,71,87,0.5)'
+          };">
+            <strong>${retreatConseq.label}</strong><br>
+            離脱成功: <strong>${out.escapedAllyCount}体</strong> ／ 追撃損耗: <strong>${out.pursuitCasualties}体</strong>
+            ${out.retreatIgnoredGenerals?.length ? `<br>撤退無視して突撃: <strong>${out.retreatIgnoredGenerals.map((g) => g.name).join('、')}</strong>` : ''}
+            <br>代償/評価: 功績 <strong>${retreatConseq.meritDelta >= 0 ? '+' : ''}${retreatConseq.meritDelta}</strong> ／ 君主評価 <strong>${retreatConseq.evalDelta >= 0 ? '+' : ''}${retreatConseq.evalDelta}</strong> ／ 忠誠 <strong>${retreatConseq.loyaltyDelta >= 0 ? '+' : ''}${retreatConseq.loyaltyDelta}</strong>
+          </div>`
         : '';
       const bonus = computeBattleGoldBonus(state, battle);
       const bonusLine = battle.isMock
@@ -443,7 +478,7 @@ export function mountBattleScreen(root, app) {
       resultBody.innerHTML = `
         残存兵力: 味方 <strong>${out.allyAlive}体</strong> vs 敵 <strong>${out.enemyAlive}体</strong><br>
         押し込み度: <strong>${Math.round(out.pushRatio * 100)}%</strong> ／ 戦闘時間: ${out.durationSec}秒<br>
-        実測フレームレート: <strong>${currentFps} fps</strong>${defectLines}${bonusLine}
+        実測フレームレート: <strong>${currentFps} fps</strong>${defectLines}${retreatLine}${bonusLine}
       `;
       resultModal.classList.remove('hidden');
     }

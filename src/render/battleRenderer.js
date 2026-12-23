@@ -33,7 +33,7 @@ export class BattleRenderer {
     let focusX = TUNING.battle.arenaWidth * 0.5;
     let focusY = TUNING.battle.arenaHeight * 0.5;
     const protag = battle.protagonistUid
-      ? battle.units.find((u) => u.uid === battle.protagonistUid && u.alive)
+      ? battle.units.find((u) => u.uid === battle.protagonistUid && u.alive && !u.escaped)
       : null;
 
     if (protag) {
@@ -42,7 +42,7 @@ export class BattleRenderer {
     } else {
       let sx = 0, sy = 0, cnt = 0;
       for (const u of battle.units) {
-        if (!u.alive) continue;
+        if (!u.alive || u.escaped) continue;
         sx += u.x;
         sy += u.y;
         cnt++;
@@ -69,7 +69,7 @@ export class BattleRenderer {
     if (zoom !== 1.0) ctx.scale(zoom, zoom);
     ctx.translate(-Math.round(this.camera.x) + shakeX, -Math.round(this.camera.y) + shakeY);
 
-    this._drawGround(ctx);
+    this._drawGround(ctx, battle);
     this._drawUnits(ctx, battle);
     this._drawProjectiles(ctx, battle);
     this._drawEffects(ctx, battle);
@@ -78,7 +78,7 @@ export class BattleRenderer {
     ctx.restore();
   }
 
-  _drawGround(ctx) {
+  _drawGround(ctx, battle) {
     const W = TUNING.battle.arenaWidth;
     const H = TUNING.battle.arenaHeight;
 
@@ -127,6 +127,29 @@ export class BattleRenderer {
       ctx.fill();
     }
 
+    // Bottom-Left Ally Escape / Retreat Edge Zone
+    const m = TUNING.battle.retreat.escapeEdgeMargin;
+    const retreating = battle?.order === 'retreat';
+    const pulse = retreating ? 0.24 + 0.14 * Math.sin(performance.now() * 0.008) : 0.14;
+    ctx.save();
+    ctx.fillStyle = `rgba(246, 196, 83, ${pulse})`;
+    ctx.fillRect(12, 12, m - 12, H - 24);
+    ctx.fillRect(m, H - m, W - m - 12, m - 12);
+    ctx.strokeStyle = retreating ? '#ffe066' : 'rgba(246, 196, 83, 0.55)';
+    ctx.lineWidth = retreating ? 3.5 : 2;
+    ctx.setLineDash([12, 8]);
+    ctx.beginPath();
+    ctx.moveTo(m, 12);
+    ctx.lineTo(m, H - m);
+    ctx.lineTo(W - 12, H - m);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.font = 'bold 13px "Segoe UI", sans-serif';
+    ctx.fillStyle = '#ffe999';
+    ctx.textAlign = 'left';
+    ctx.fillText('◀ 撤退・離脱ライン（左端／下端へ逃げると離脱）', m + 12, H - m + 22);
+    ctx.restore();
+
     // Bottom-Left Ally Banner Marker & Top-Right Enemy Banner Marker
     this._drawCampBanner(ctx, 130, H - 120, TUNING.visuals.allyOutlineColor, '味方本陣（左下）');
     this._drawCampBanner(ctx, W - 130, 120, TUNING.visuals.enemyOutlineColor, '敵本陣（右上）');
@@ -171,7 +194,7 @@ export class BattleRenderer {
 
   _drawUnits(ctx, battle) {
     const now = performance.now();
-    const sorted = battle.units.filter((u) => u.alive).sort((a, b) => a.y - b.y);
+    const sorted = battle.units.filter((u) => u.alive && !u.escaped).sort((a, b) => a.y - b.y);
 
     for (const u of sorted) {
       const outline = u.side === 'ally' ? TUNING.visuals.allyOutlineColor : TUNING.visuals.enemyOutlineColor;

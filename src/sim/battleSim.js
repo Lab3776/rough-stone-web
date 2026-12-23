@@ -210,6 +210,9 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
         loyalty: gen.loyalty ?? 70,
         defected: false,
         recklessMode: false,
+        escaped: false,
+        retreatChecked: false,
+        retreatIgnored: false,
         atkBuffTimer: 0,
         atkBuffMult: 1,
         stunTimer: 0,
@@ -259,6 +262,7 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
           attackCd: Math.random() * 0.5,
           hitFlash: 0,
           alive: true,
+          escaped: false,
           atkBuffTimer: 0,
           atkBuffMult: 1,
           stunTimer: 0,
@@ -318,6 +322,15 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
     defectedGenerals: [],
     levelUpEvents: [],
     roleEvents: [],
+    retreatIgnoredGenerals: [],
+    escapedAllyCount: 0,
+    escapedAllyGenerals: [],
+    pursuitCasualties: 0,
+    rearguardPerformed: false,
+    rearguardSavedCount: 0,
+    rearguardEngagements: 0,
+    protagonistSoloEscaped: false,
+    retreatOnlyRecklessTimer: 0,
     soundEvents: [],
   };
 }
@@ -506,6 +519,9 @@ function dealDamage(battle, attacker, target, mult = 1.0, forceKnockback = 0, op
     target.hp = 0;
     target.alive = false;
     attacker.kills += 1;
+    if (battle.order === 'retreat' && target.side === 'ally') {
+      battle.pursuitCasualties = (battle.pursuitCasualties || 0) + 1;
+    }
     addEffect(battle, {
       type: 'burst',
       x: target.x,
@@ -538,11 +554,20 @@ function dealDamage(battle, attacker, target, mult = 1.0, forceKnockback = 0, op
   return dmg;
 }
 
+function isOnField(u) {
+  return Boolean(u && u.alive && !u.escaped);
+}
+
+export function isInAllyEscapeZone(x, y) {
+  const m = TUNING.battle.retreat.escapeEdgeMargin;
+  return x <= m || y >= TUNING.battle.arenaHeight - m;
+}
+
 function findNearestEnemy(battle, unit, maxSearch = Infinity) {
   let best = null;
   let bestD = maxSearch;
   for (const other of battle.units) {
-    if (!other.alive || other.side === unit.side) continue;
+    if (!isOnField(other) || other.side === unit.side) continue;
     const d = dist(unit.x, unit.y, other.x, other.y);
     if (d < bestD) {
       bestD = d;
@@ -563,13 +588,13 @@ function findThreatenedAllyAndAttacker(battle, protector) {
   const triggerD = TUNING.battle.tankCoverTriggerDist || 155;
 
   for (const ally of battle.units) {
-    if (!ally.alive || !ally.isGeneral || ally.side !== protector.side || ally.uid === protector.uid) continue;
+    if (!isOnField(ally) || !ally.isGeneral || ally.side !== protector.side || ally.uid === protector.uid) continue;
     const hpRatio = ally.maxHp > 0 ? ally.hp / ally.maxHp : 1;
     const needsCover = isBacklineRole(ally.primaryRole) || hpRatio < 0.62;
     if (!needsCover) continue;
 
     for (const foe of battle.units) {
-      if (!foe.alive || foe.side === protector.side) continue;
+      if (!isOnField(foe) || foe.side === protector.side) continue;
       const dFoeToAlly = dist(foe.x, foe.y, ally.x, ally.y);
       if (dFoeToAlly > triggerD) continue;
       const dProt = dist(protector.x, protector.y, foe.x, foe.y);
@@ -589,7 +614,7 @@ function findAssassinTarget(battle, unit) {
   let best = null;
   let bestScore = -Infinity;
   for (const other of battle.units) {
-    if (!other.alive || other.side === unit.side) continue;
+    if (!isOnField(other) || other.side === unit.side) continue;
     const d = dist(unit.x, unit.y, other.x, other.y);
     let score = -d * 0.35;
     if (other.isGeneral) {
@@ -612,7 +637,7 @@ function findMostInjuredAllyGeneral(battle, unit) {
   let best = null;
   let lowestRatio = 0.92;
   for (const other of battle.units) {
-    if (!other.alive || !other.isGeneral || other.side !== unit.side) continue;
+    if (!isOnField(other) || !other.isGeneral || other.side !== unit.side) continue;
     const ratio = other.maxHp > 0 ? other.hp / other.maxHp : 1;
     if (ratio < lowestRatio) {
       lowestRatio = ratio;
@@ -991,7 +1016,7 @@ export function stepBattleSim(battle, rawDt) {
     battle.manualOverrideTimer = 1.4;
   }
 
-  if (protag && protag.alive) {
+  if (protag && isOnField(protag)) {
     executeProtagonistAction(battle, protag);
   }
 
@@ -999,8 +1024,42 @@ export function stepBattleSim(battle, rawDt) {
   const unitByUid = new Map();
   for (const u of battle.units) unitByUid.set(u.uid, u);
 
+  // Check retreat-ignore rolls for allied AI generals when order === 'retreat'
+  if (battle.order === 'retreat') {
+    for (const g of battle.units) {
+      if (!isOnField(g) || !g.isGeneral || g.side !== 'ally' || g.isProtagonist || g.retreatChecked) continue;
+      g.retreatChecked = true;
+      const rc = TUNING.battle.retreat;
+      let disobeyProb = 0;
+      if (g.aggression >= rc.disobeyHighAggression && g.intelligence <= rc.disobeyLowInt) {
+        disobeyProb = rc.disobeyHighChance;
+      } else if (g.aggression >= 68 && g.intelligence <= 52) {
+        disobeyProb = rc.disobeyMedChance;
+      }
+      if (disobeyProb > 0 && Math.random() < disobeyProb) {
+        g.retreatIgnored = true;
+        g.shoutText = '撤退だと！？腰抜けめ、俺は突っ込むぞ！';
+        g.shoutTimer = 3.4;
+        battle.retreatIgnoredGenerals.push({ generalId: g.generalId, name: g.name });
+        addPopup(battle, g.x, g.y - 62, `${g.name} 撤退命令無視!`, '#ff7a59', 1.32);
+      } else {
+        g.shoutText = '撤退する！左下の離脱ラインへ！';
+        g.shoutTimer = 2.2;
+      }
+    }
+  } else {
+    // Reset retreat check if player cancels retreat order back to combat
+    for (const g of battle.units) {
+      if (g.isGeneral && g.retreatChecked) {
+        g.retreatChecked = false;
+        g.retreatIgnored = false;
+      }
+    }
+    battle.retreatOnlyRecklessTimer = 0;
+  }
+
   for (const u of battle.units) {
-    if (!u.alive) continue;
+    if (!isOnField(u)) continue;
     if (u.hitFlash > 0) u.hitFlash = Math.max(0, u.hitFlash - dt);
     if (u.attackCd > 0) u.attackCd = Math.max(0, u.attackCd - dt);
     if (u.atkBuffTimer > 0) u.atkBuffTimer = Math.max(0, u.atkBuffTimer - dt);
@@ -1032,13 +1091,51 @@ export function stepBattleSim(battle, rawDt) {
         u.vx = 0;
         u.vy = 0;
       }
-      // Auto-attack nearby foe even in manual if auto-attacking or enemy in melee
+
+      // Check protagonist manual escape at ally edge!
+      if (
+        battle.elapsedSec >= TUNING.battle.retreat.soloEscapeMinElapsedSec &&
+        isInAllyEscapeZone(u.x, u.y)
+      ) {
+        u.escaped = true;
+        u.vx = 0;
+        u.vy = 0;
+        battle.escapedAllyCount += 1;
+        battle.escapedAllyGenerals.push(u.name);
+        addPopup(battle, u.x + 24, u.y - 44, '主人公 離脱!', '#ffe285', 1.35);
+
+        if (battle.order !== 'retreat') {
+          // Solo Escape without ordering allies to retreat! Apply abandonment pursuit losses
+          battle.protagonistSoloEscaped = true;
+          const lossRate = TUNING.battle.retreat.soloEscapeAbandonLossRate;
+          for (const allyUnit of battle.units) {
+            if (isOnField(allyUnit) && allyUnit.side === 'ally' && !allyUnit.isGeneral) {
+              if (Math.random() < lossRate) {
+                allyUnit.alive = false;
+                allyUnit.hp = 0;
+                battle.pursuitCasualties += 1;
+              }
+            }
+          }
+          battle.pushGauge = Math.min(battle.pushGauge, -65);
+          const aAliveTotal = battle.units.filter((x) => x.alive && x.side === 'ally').length;
+          const eAliveTotal = battle.units.filter((x) => x.alive && x.side === 'enemy').length;
+          finalizeBattleOutcome(battle, aAliveTotal, eAliveTotal, 'solo_escape');
+          return;
+        }
+      }
       continue;
     }
 
     // Determine effective order for this unit (respecting general personality!)
     let effectiveOrder = u.side === 'ally' ? battle.order : 'auto';
-    if (u.isGeneral && u.side === 'ally' && effectiveOrder === 'defend') {
+    if (effectiveOrder === 'retreat' && u.side === 'ally') {
+      const leader = u.isGeneral ? u : unitByUid.get(u.leaderUid);
+      if (leader && leader.retreatIgnored) {
+        // Reckless general (and their soldiers) ignore retreat and keep charging!
+        effectiveOrder = 'attack';
+      }
+    } else if (u.isGeneral && u.side === 'ally' && effectiveOrder === 'defend') {
       if (
         u.aggression >= TUNING.battle.aiRecklessAggression &&
         u.intelligence <= TUNING.battle.aiRecklessMaxInt &&
@@ -1054,6 +1151,43 @@ export function stepBattleSim(battle, rawDt) {
       u.recklessMode = false;
     }
 
+    // Tactical Retreat execution: sprint toward bottom-left ally edge & escape off battlefield!
+    if (effectiveOrder === 'retreat' && u.side === 'ally') {
+      const escX = 24;
+      const escY = TUNING.battle.arenaHeight - 24;
+      const dx = escX - u.x;
+      const dy = escY - u.y;
+      const d = Math.max(1, Math.hypot(dx, dy));
+      const spd = u.speed * TUNING.battle.retreat.retreatSpeedBoost;
+      u.vx = (dx / d) * spd;
+      u.vy = (dy / d) * spd;
+      u.x = clamp(u.x + u.vx * dt, 30, TUNING.battle.arenaWidth - 36);
+      u.y = clamp(u.y + u.vy * dt, 36, TUNING.battle.arenaHeight - 30);
+      u.facingX = -1;
+
+      if (isInAllyEscapeZone(u.x, u.y)) {
+        u.escaped = true;
+        u.vx = 0;
+        u.vy = 0;
+        battle.escapedAllyCount += 1;
+        if (u.isGeneral) battle.escapedAllyGenerals.push(u.name);
+        addPopup(battle, u.x + 26, u.y - 36, u.isGeneral ? `${u.name} 離脱!` : '離脱', '#89f3b4', u.isGeneral ? 1.15 : 0.85);
+        // If protagonist is still on the field holding off pursuers, credit Rearguard (殿)!
+        if (protag && isOnField(protag) && u.uid !== protag.uid) {
+          const { distance: protagFoeD } = findNearestEnemy(battle, protag);
+          if (protagFoeD <= 220 || !battle.autoProtagonist || battle.manualOverrideTimer > 0) {
+            battle.rearguardPerformed = true;
+            battle.rearguardSavedCount += 1;
+            if ((protag.shoutTimer || 0) <= 0) {
+              protag.shoutText = '殿は任せろ！先に退け！';
+              protag.shoutTimer = 2.4;
+            }
+          }
+        }
+      }
+      continue;
+    }
+
     const nearest = findNearestEnemy(battle, u);
     if (!nearest.target) {
       u.vx = 0;
@@ -1061,15 +1195,32 @@ export function stepBattleSim(battle, rawDt) {
       continue;
     }
 
-    // MOBA Role-Driven Target Selection & Positioning (Ally Cover / Backline Dive / Kiting / Support)
+    // Track enemy pursuers locking onto protagonist during ally retreat (殿 verification!)
+    if (
+      u.side === 'enemy' &&
+      battle.order === 'retreat' &&
+      protag &&
+      isOnField(protag) &&
+      nearest.target.uid === protag.uid
+    ) {
+      battle.rearguardEngagements += 1;
+      if (nearest.distance <= 170) {
+        battle.rearguardPerformed = true;
+      }
+    }
+
+    // MOBA Role-Driven Target Selection & Positioning
+    // Crucial: When allies are retreating, pursuing enemies ALWAYS target the nearest on-field opponent
+    // so the protagonist can genuinely hold the Rearguard (殿) and draw pursuers!
     let target = nearest.target;
     let distance = nearest.distance;
     let goalX = target.x;
     let goalY = target.y;
     let shouldHold = false;
     let kiteAway = false;
+    const isPursuingRetreat = u.side === 'enemy' && battle.order === 'retreat';
 
-    if (u.isGeneral && effectiveOrder !== 'defend') {
+    if (u.isGeneral && effectiveOrder !== 'defend' && !isPursuingRetreat) {
       const pRole = u.primaryRole || 'fighter';
       const sRole = u.secondaryRole || '';
 
@@ -1231,7 +1382,7 @@ export function stepBattleSim(battle, rawDt) {
   }
 
   // Light soft separation so 110 units stay readable instead of stacking into 1 pixel
-  const aliveUnits = battle.units.filter((u) => u.alive);
+  const aliveUnits = battle.units.filter((u) => isOnField(u));
   for (let i = 0; i < aliveUnits.length; i++) {
     const a = aliveUnits[i];
     for (let j = i + 1; j < aliveUnits.length; j++) {
@@ -1303,63 +1454,80 @@ export function stepBattleSim(battle, rawDt) {
   }
 
   // Compute frontline Push Gauge (-100 = enemy pushed to bottom-left .. +100 = ally pushed to top-right)
-  let allyCount = 0;
-  let enemyCount = 0;
+  let allyOnField = 0;
+  let enemyOnField = 0;
+  let allyAliveTotal = 0;
+  let enemyAliveTotal = 0;
+  let allyObeyingOnField = 0;
   let allyProgressSum = 0;
   let enemyProgressSum = 0;
   for (const u of battle.units) {
     if (!u.alive) continue;
+    if (u.side === 'ally') allyAliveTotal++;
+    else enemyAliveTotal++;
+    if (u.escaped) continue;
     // Normalized diagonal coordinate along bottom-left (0) -> top-right (1)
     const diag = (u.x / TUNING.battle.arenaWidth + (1 - u.y / TUNING.battle.arenaHeight)) * 0.5;
     if (u.side === 'ally') {
-      allyCount++;
+      allyOnField++;
       allyProgressSum += diag;
+      const leader = u.isGeneral ? u : unitByUid.get(u.leaderUid);
+      if (!leader?.retreatIgnored) allyObeyingOnField++;
     } else {
-      enemyCount++;
+      enemyOnField++;
       enemyProgressSum += diag;
     }
   }
 
-  if (allyCount > 0 && enemyCount > 0) {
-    const avgMid = (allyProgressSum / allyCount + enemyProgressSum / enemyCount) * 0.5;
-    const countBias = (allyCount - enemyCount) / Math.max(1, allyCount + enemyCount);
+  if (allyOnField > 0 && enemyOnField > 0) {
+    const avgMid = (allyProgressSum / allyOnField + enemyProgressSum / enemyOnField) * 0.5;
+    const countBias = (allyOnField - enemyOnField) / Math.max(1, allyOnField + enemyOnField);
     const targetGauge = clamp((avgMid - 0.5) * 165 + countBias * 60, -100, 100);
     battle.pushGauge += (targetGauge - battle.pushGauge) * Math.min(1, dt * 3);
-  } else if (allyCount > 0) {
+  } else if (allyOnField > 0) {
     battle.pushGauge = 100;
-  } else if (enemyCount > 0) {
+  } else if (enemyOnField > 0) {
     battle.pushGauge = -100;
   }
 
-  // Finish checks
-  if (allyCount === 0 || enemyCount === 0 || battle.timeRemaining <= 0) {
-    finalizeBattleOutcome(battle, allyCount, enemyCount);
+  // Finish checks (including completed Tactical Retreat & reckless-only wrap-up)
+  if (battle.order === 'retreat') {
+    if (allyOnField === 0) {
+      battle.pushGauge = Math.min(battle.pushGauge, -55);
+      const retreatReason = battle.rearguardPerformed ? 'rearguard_retreat' : 'retreat';
+      finalizeBattleOutcome(battle, allyAliveTotal, enemyAliveTotal, retreatReason);
+      return;
+    }
+    // If all obeying allies (including protagonist) already escaped and only retreat-ignoring reckless units remain
+    if (allyObeyingOnField === 0 && battle.escapedAllyCount > 0) {
+      battle.retreatOnlyRecklessTimer += dt;
+      if (battle.retreatOnlyRecklessTimer >= TUNING.battle.retreat.recklessOnlyFinishSec) {
+        battle.pushGauge = Math.min(battle.pushGauge, -55);
+        const retreatReason = battle.rearguardPerformed ? 'rearguard_retreat' : 'retreat';
+        finalizeBattleOutcome(battle, allyAliveTotal, enemyAliveTotal, retreatReason);
+        return;
+      }
+    }
   }
-}
 
-export function forceFinishBattle(battle, reason = 'retreat') {
-  if (battle.finished) return;
-  const allyCount = battle.units.filter((u) => u.alive && u.side === 'ally').length;
-  const enemyCount = battle.units.filter((u) => u.alive && u.side === 'enemy').length;
-  if (reason === 'retreat') {
-    battle.pushGauge = Math.min(battle.pushGauge, -45);
+  if (allyOnField === 0 || enemyOnField === 0 || battle.timeRemaining <= 0) {
+    finalizeBattleOutcome(battle, allyAliveTotal, enemyAliveTotal);
   }
-  finalizeBattleOutcome(battle, allyCount, enemyCount, reason);
 }
 
 function finalizeBattleOutcome(battle, allyCount, enemyCount, forcedReason = null) {
   battle.finished = true;
   let winner = 'draw';
   let reason = forcedReason || 'timeout';
-  if (enemyCount === 0 && allyCount > 0) {
+  if (forcedReason === 'retreat' || forcedReason === 'rearguard_retreat' || forcedReason === 'solo_escape') {
+    winner = 'enemy';
+    reason = forcedReason;
+  } else if (enemyCount === 0 && allyCount > 0) {
     winner = 'ally';
     reason = 'annihilation';
   } else if (allyCount === 0 && enemyCount > 0) {
     winner = 'enemy';
     reason = 'annihilation';
-  } else if (forcedReason === 'retreat') {
-    winner = 'enemy';
-    reason = 'retreat';
   } else if (battle.pushGauge >= 8) {
     winner = 'ally';
   } else if (battle.pushGauge <= -8) {
@@ -1419,5 +1587,12 @@ function finalizeBattleOutcome(battle, allyCount, enemyCount, forcedReason = nul
     durationSec: Math.round(battle.elapsedSec),
     summaryByGeneral,
     defectedGenerals: [...battle.defectedGenerals],
+    escapedAllyCount: battle.escapedAllyCount || 0,
+    escapedAllyGenerals: [...(battle.escapedAllyGenerals || [])],
+    pursuitCasualties: battle.pursuitCasualties || 0,
+    retreatIgnoredGenerals: [...(battle.retreatIgnoredGenerals || [])],
+    rearguardPerformed: Boolean(battle.rearguardPerformed),
+    rearguardSavedCount: battle.rearguardSavedCount || 0,
+    protagonistSoloEscaped: Boolean(battle.protagonistSoloEscaped),
   };
 }

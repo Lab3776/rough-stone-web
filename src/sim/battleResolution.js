@@ -54,6 +54,39 @@ export function computeBattleGoldBonus(state, battle) {
   return { personalBonus: 0, basePersonal: 0, killBonus: 0, factionBonus: 0, protagKills };
 }
 
+export function computeRetreatConsequences(outcome) {
+  const rc = TUNING.battle.retreat;
+  if (!outcome) return null;
+  if (outcome.reason === 'solo_escape') {
+    return {
+      kind: 'solo_escape',
+      label: '主人公単独逃走（味方を置いて離脱）',
+      meritDelta: -rc.soloEscapeMeritPenalty,
+      evalDelta: -rc.soloEscapeEvalPenalty,
+      loyaltyDelta: -rc.soloEscapeLoyaltyPenalty,
+    };
+  }
+  if (outcome.reason === 'rearguard_retreat') {
+    return {
+      kind: 'rearguard_retreat',
+      label: `撤退成功（主人公が殿を務め ${outcome.rearguardSavedCount || 0}体を援護）`,
+      meritDelta: rc.rearguardMeritBonus,
+      evalDelta: -rc.rearguardEvalPenalty,
+      loyaltyDelta: rc.rearguardLoyaltyBonus,
+    };
+  }
+  if (outcome.reason === 'retreat') {
+    return {
+      kind: 'retreat',
+      label: '作戦撤退（自陣側へ離脱）',
+      meritDelta: -rc.retreatMeritPenalty,
+      evalDelta: -rc.retreatEvalPenalty,
+      loyaltyDelta: -rc.retreatLoyaltyPenalty,
+    };
+  }
+  return null;
+}
+
 export function applyBattleResultToState(state, battle) {
   const outcome = battle.outcome;
   if (!outcome) return { ending: null, report: null };
@@ -188,16 +221,37 @@ export function applyBattleResultToState(state, battle) {
     report.knockback = applyFieldKnockback(allySquad, enemySquad, outcome.pushRatio);
   }
 
-  // 3) Personal spoils, Merit, and decoupled Evaluation (SPEC §1.5)
+  // 3) Personal spoils, Merit, decoupled Evaluation, and Retreat/Escape Consequences
   const protagRec = outcome.summaryByGeneral[state.protagonist.generalId];
   const protagKills = protagRec ? protagRec.kills : 0;
-  const meritGain = (outcome.winner === 'ally' ? 28 : outcome.winner === 'draw' ? 12 : 6) + protagKills * 6;
-  state.protagonist.merit += meritGain;
+  const retreatConseq = computeRetreatConsequences(outcome);
+  report.retreatConsequences = retreatConseq;
 
-  // Evaluation intentionally diverges from raw merit (politics/luck/order compliance)
-  const noise = 1 + (Math.random() * 2 - 1) * TUNING.growth.meritEvaluationNoise;
-  const evalGain = Math.max(1, Math.round(meritGain * noise * 0.78));
-  state.protagonist.evaluation += evalGain;
+  if (retreatConseq) {
+    state.protagonist.merit = Math.max(0, state.protagonist.merit + retreatConseq.meritDelta);
+    state.protagonist.evaluation = Math.max(0, state.protagonist.evaluation + retreatConseq.evalDelta);
+    // Apply loyalty shift to protagonist & allied squad generals
+    if (allySquad) {
+      for (const gid of allySquad.generalIds) {
+        const g = state.generals[gid];
+        if (!g || g.status === 'dead') continue;
+        g.loyalty = Math.max(0, Math.min(100, (g.loyalty ?? 60) + retreatConseq.loyaltyDelta));
+      }
+    }
+    pushLog(
+      state,
+      `【${retreatConseq.label}】功績${retreatConseq.meritDelta >= 0 ? '+' : ''}${retreatConseq.meritDelta} / 評価${retreatConseq.evalDelta >= 0 ? '+' : ''}${retreatConseq.evalDelta} / 忠誠${retreatConseq.loyaltyDelta >= 0 ? '+' : ''}${retreatConseq.loyaltyDelta}`,
+      retreatConseq.kind === 'rearguard_retreat' ? 'good' : 'danger'
+    );
+  } else {
+    const meritGain = (outcome.winner === 'ally' ? 28 : outcome.winner === 'draw' ? 12 : 6) + protagKills * 6;
+    state.protagonist.merit += meritGain;
+
+    // Evaluation intentionally diverges from raw merit (politics/luck/order compliance)
+    const noise = 1 + (Math.random() * 2 - 1) * TUNING.growth.meritEvaluationNoise;
+    const evalGain = Math.max(1, Math.round(meritGain * noise * 0.78));
+    state.protagonist.evaluation += evalGain;
+  }
 
   const goldBonus = computeBattleGoldBonus(state, battle);
   report.personalGoldEarned = goldBonus.personalBonus;
