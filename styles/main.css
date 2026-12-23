@@ -397,14 +397,14 @@ html, body {
 /* Floating Overlays */
 .field-hud-left {
   position: absolute;
-  top: 10px;
-  left: 10px;
-  width: min(310px, calc(100vw - 20px));
+  top: 8px;
+  left: 8px;
+  width: min(310px, calc(100vw - 16px));
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   pointer-events: none;
-  z-index: 15;
+  z-index: 18;
 }
 
 .field-hud-left > * {
@@ -415,7 +415,7 @@ html, body {
   background: rgba(16, 23, 37, 0.88);
   border: 1px solid var(--border-subtle);
   border-radius: 10px;
-  padding: 9px 11px;
+  padding: 8px 10px;
   backdrop-filter: blur(4px);
   font-size: 12px;
 }
@@ -427,15 +427,15 @@ html, body {
 
 .field-hud-bottom {
   position: absolute;
-  left: 10px;
-  right: 10px;
-  bottom: 10px;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
   display: flex;
   justify-content: space-between;
   align-items: flex-end;
-  gap: 10px;
+  gap: 8px;
   pointer-events: none;
-  z-index: 15;
+  z-index: 14;
 }
 
 .field-hud-bottom > * {
@@ -814,16 +814,30 @@ select.ui-select {
   min-height: 34px;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 720px), (max-height: 520px) {
   .title-card {
-    padding: 16px;
+    padding: 14px;
+  }
+  .field-hud-left {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    width: auto;
+    max-width: calc(100vw - 16px);
+    align-items: flex-start;
+  }
+  .field-hud-left .hud-box {
+    max-width: 265px;
+    padding: 6px 8px;
+    font-size: 11px;
   }
   .joystick-base {
-    width: 102px;
-    height: 102px;
+    width: 100px;
+    height: 100px;
   }
   .log-box {
-    width: min(230px, 52vw);
-    max-height: 82px;
+    width: min(300px, 50vw);
+    max-height: 56px;
+    font-size: 10.5px;
+    padding: 5px 8px;
   }
 }

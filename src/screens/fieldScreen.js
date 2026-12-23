@@ -6,6 +6,13 @@
 import { TUNING } from '../config/tuning.js';
 import { getProtagonistRankInfo, getFactionBaseCount, getSquadAliveCount } from '../core/state.js';
 import { stepFieldSim, issueMoveOrder, findNearestBase, dist } from '../sim/fieldSim.js';
+import {
+  getProtagonistSummary,
+  respondToLordOrder,
+  defectProtagonistToFaction,
+  resolveProtagonistCapture,
+} from '../sim/protagonistSim.js';
+import { tryUseMedicineOnSelf } from '../sim/domesticSim.js';
 import { FieldRenderer } from '../render/fieldRenderer.js';
 
 export function mountFieldScreen(root, app) {
@@ -43,6 +50,7 @@ export function mountFieldScreen(root, app) {
         <div class="field-hud-left">
           <div class="hud-box" id="hud-selected-squad"></div>
           <div class="hud-box order-box hidden" id="hud-lord-order"></div>
+          <div class="hud-box order-box hidden" id="hud-capture-box"></div>
         </div>
 
         <div class="field-hud-bottom">
@@ -75,7 +83,14 @@ export function mountFieldScreen(root, app) {
   const initSq = state.squads[state.selectedSquadId] || Object.values(state.squads)[0];
   if (initSq) renderer.centerOn(initSq.x, initSq.y, viewW, viewH);
 
-  // HUD refresh helper
+  // HUD refresh helper (diffs HTML before writing so buttons never detach mid-tap!)
+  const setHtmlIfChanged = (el, html) => {
+    if (el.dataset.lastHtml !== html) {
+      el.dataset.lastHtml = html;
+      el.innerHTML = html;
+    }
+  };
+
   const updateHud = () => {
     const myFaction = state.factions[state.playerFactionId];
     const rank = getProtagonistRankInfo(state);
@@ -95,32 +110,140 @@ export function mountFieldScreen(root, app) {
       btn.classList.toggle('btn-active', Number(btn.dataset.speed) === state.timeScale);
     });
 
-    // Selected squad card
+    // Selected squad & protagonist status card
     const sq = state.squads[state.selectedSquadId];
     const sqBox = root.querySelector('#hud-selected-squad');
+    const pSum = getProtagonistSummary(state);
     if (sq) {
       const alive = getSquadAliveCount(state, sq);
       const stationed = sq.stationedBaseId ? state.bases[sq.stationedBaseId] : null;
-      sqBox.innerHTML = `
+      const otherFactions = Object.values(state.factions).filter((f) => f.id !== state.playerFactionId);
+      const defectHtml = pSum.canDefect
+        ? `<div style="margin-top:6px;display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+            <span class="badge badge-red">低忠誠(${pSum.loyalty})</span>
+            ${otherFactions
+              .map(
+                (f) =>
+                  `<button type="button" class="btn btn-sm btn-danger" data-defect-to="${f.id}">${f.short}へ寝返る</button>`
+              )
+              .join('')}
+           </div>`
+        : '';
+      const healHtml =
+        pSum.status === 'injured' && (state.protagonist.personalItems.medicine || 0) > 0
+          ? `<button type="button" class="btn btn-sm btn-secondary" id="btn-hud-heal" style="margin-top:5px;">傷薬で治療(残${state.protagonist.personalItems.medicine})</button>`
+          : '';
+
+      setHtmlIfChanged(sqBox, `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
           <strong>${sq.name}</strong>
           <span class="badge">${alive.generals}将 / ${alive.soldiers}兵</span>
         </div>
-        <div class="muted" style="margin-top:4px;">
-          現在地: (${Math.round(sq.x)}, ${Math.round(sq.y)}) ${stationed ? `／ 滞在中: ${stationed.name}` : '／ 野外行軍中'}<br>
-          タップ・クリックで自由移動／ドラッグで視点移動
+        <div class="muted" style="margin-top:3px;font-size:11px;">
+          Lv.${pSum.level} (${pSum.xp}/${pSum.nextXp}XP) / <strong style="color:${pSum.status === 'alive' ? '#89f3b4' : '#ff8a96'}">${pSum.statusLabel}</strong> / 主君:${pSum.lordName}<br>
+          忠誠:${pSum.loyalty} / 功績:${pSum.merit} / 評価:${pSum.evaluation}${pSum.nextEval ? ` (昇進目安${pSum.nextEval})` : ''}<br>
+          ${stationed ? `滞在: ${stationed.name}` : '野外行軍中'}
         </div>
-      `;
+        ${healHtml}
+        ${defectHtml}
+      `);
+    }
+
+    // Lord Order Box (Protagonist Mode)
+    const orderBox = root.querySelector('#hud-lord-order');
+    const order = state.protagonist.activeOrder;
+    if (state.mode === 'protagonist' && order && !order.completed) {
+      orderBox.classList.remove('hidden');
+      setHtmlIfChanged(orderBox, `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <strong style="color:#ffe08c;">君主の命令</strong>
+          <span class="badge badge-gold">${order.choice === 'obey' ? '受諾済' : '未回答'}</span>
+        </div>
+        <div class="muted" style="margin:4px 0;color:#f4e6c0;">${order.desc}</div>
+        ${
+          order.choice === 'pending'
+            ? `<div style="display:flex;gap:6px;">
+                <button type="button" class="btn btn-sm btn-primary" id="btn-order-obey">従う</button>
+                <button type="button" class="btn btn-sm btn-danger" id="btn-order-disobey">従わない</button>
+              </div>`
+            : `<div class="muted" style="font-size:11px;">目標拠点へ到達・制圧すると命令達成</div>`
+        }
+      `);
+    } else {
+      orderBox.classList.add('hidden');
+    }
+
+    // Protagonist Captured Box
+    const capBox = root.querySelector('#hud-capture-box');
+    if (pSum.status === 'captured') {
+      capBox.classList.remove('hidden');
+      setHtmlIfChanged(capBox, `
+        <strong style="color:#ff8a96;">主人公は敵軍に捕縛されています！</strong>
+        <div class="muted" style="margin:4px 0;">解放・脱走・寝返りのいずれかを選択してください。</div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm btn-gold" id="btn-cap-ransom">身代金(${TUNING.growth.captureRansomCost}G)</button>
+          <button type="button" class="btn btn-sm btn-secondary" id="btn-cap-escape">脱走する</button>
+          <button type="button" class="btn btn-sm btn-danger" id="btn-cap-defect">敵へ寝返る</button>
+        </div>
+      `);
+    } else {
+      capBox.classList.add('hidden');
     }
 
     // Event log
     const logBox = root.querySelector('#field-log-box');
-    logBox.innerHTML = state.eventLog
+    const logHtml = state.eventLog
       .slice(0, 8)
       .map((item) => `<div class="log-item ${item.kind || ''}">[第${item.day}日] ${item.text}</div>`)
       .join('');
+    setHtmlIfChanged(logBox, logHtml);
   };
   updateHud();
+
+  // Delegated clicks for dynamic HUD controls (Lord orders, Defection, Capture, Heal)
+  root.querySelector('.field-hud-left').addEventListener('click', (e) => {
+    const target = e.target.closest('button');
+    if (!target) return;
+    if (target.id === 'btn-order-obey') {
+      const res = respondToLordOrder(state, 'obey');
+      if (res.ok) { app.sfx.click(); app.toast(res.msg); app.autoSave(); updateHud(); }
+    } else if (target.id === 'btn-order-disobey') {
+      const res = respondToLordOrder(state, 'disobey');
+      if (res.ok) { app.sfx.defect(); app.toast(res.msg); app.autoSave(); updateHud(); }
+    } else if (target.dataset.defectTo) {
+      const res = defectProtagonistToFaction(state, target.dataset.defectTo);
+      if (res.ok) {
+        app.sfx.defect();
+        app.toast(`${res.newFactionName}へ寝返りました！`);
+        const sq = state.squads[state.selectedSquadId];
+        if (sq) renderer.centerOn(sq.x, sq.y, viewW, viewH);
+        app.autoSave();
+        updateHud();
+      }
+    } else if (target.id === 'btn-hud-heal') {
+      const res = tryUseMedicineOnSelf(state);
+      app.toast(res.ok ? '傷薬で治療しました！' : res.error);
+      if (res.ok) { app.sfx.click(); app.autoSave(); updateHud(); }
+    } else if (target.id === 'btn-cap-ransom') {
+      const res = resolveProtagonistCapture(state, 'ransom');
+      app.toast(res.ok ? res.msg : res.error);
+      if (res.ok) { app.sfx.click(); app.autoSave(); updateHud(); }
+    } else if (target.id === 'btn-cap-escape') {
+      const res = resolveProtagonistCapture(state, 'escape');
+      app.toast(res.ok ? res.msg : res.error);
+      if (res.ok) { app.sfx.click(); app.autoSave(); updateHud(); }
+    } else if (target.id === 'btn-cap-defect') {
+      const res = resolveProtagonistCapture(state, 'defect');
+      app.toast(res.ok ? `${res.newFactionName}へ寝返り解放されました！` : res.error);
+      if (res.ok) {
+        app.sfx.defect();
+        const sq = state.squads[state.selectedSquadId];
+        if (sq) renderer.centerOn(sq.x, sq.y, viewW, viewH);
+        app.autoSave();
+        updateHud();
+      }
+    }
+  });
 
   // Speed controls
   root.querySelectorAll('#speed-controls button').forEach((btn) => {

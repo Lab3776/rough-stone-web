@@ -9,6 +9,7 @@ import { TUNING } from '../config/tuning.js';
 import { TROOP_TYPES } from '../data/worldData.js';
 import { getSquadAliveCount, getFactionBaseCount, pushLog } from '../core/state.js';
 import { processPeriodicIncome } from './domesticSim.js';
+import { stepProtagonistDaily, checkLordOrderCompletion } from './protagonistSim.js';
 
 export function dist(x1, y1, x2, y2) {
   return Math.hypot(x2 - x1, y2 - y1);
@@ -332,6 +333,7 @@ export function stepFieldSim(state, rawDt, callbacks = {}) {
 
     // Periodic base income & protagonist salary
     processPeriodicIncome(state);
+    stepProtagonistDaily(state);
 
     // Injury recovery countdown for generals
     for (const g of Object.values(state.generals)) {
@@ -478,6 +480,7 @@ export function stepFieldSim(state, rawDt, callbacks = {}) {
 
   // 3) Autonomous & player base captures
   stepBaseCaptures(state, dt, callbacks);
+  checkLordOrderCompletion(state);
 
   // 4) End conditions check (Protagonist Death or Unification)
   const endObj = checkEndConditions(state);
