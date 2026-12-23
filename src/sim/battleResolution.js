@@ -1,0 +1,201 @@
+// ============================================================================
+// Rough Stone - Battle Result Reflection (Pure Logic)
+// Applies casualties, proportional field knockback, general injury/capture/death,
+// mid-battle defections, XP/level-up, and battle spoils back to world state.
+// ============================================================================
+
+import { TUNING } from '../config/tuning.js';
+import { pushLog, getSquadAliveCount } from '../core/state.js';
+import { applyFieldKnockback } from './fieldSim.js';
+
+export function grantGeneralXp(state, general, xpAmount) {
+  if (!general || general.status === 'dead') return [];
+  const levelUps = [];
+  general.xp += Math.max(0, Math.round(xpAmount));
+  while (general.xp >= general.nextXp) {
+    general.xp -= general.nextXp;
+    general.level += 1;
+    general.nextXp = Math.round(general.nextXp * TUNING.growth.xpLevelScale);
+    const g = TUNING.growth.levelUpStatGain;
+    general.maxHp += g.hp;
+    general.hp = general.maxHp;
+    general.atk += g.atk;
+    general.def += g.def;
+    general.leadership += g.leadership;
+    general.charm += g.charm;
+    levelUps.push(general.level);
+    pushLog(state, `【成長】${general.name} が Lv.${general.level} に成長！（指揮下の兵も強化）`, 'good');
+  }
+  return levelUps;
+}
+
+export function applyBattleResultToState(state, battle) {
+  const outcome = battle.outcome;
+  if (!outcome) return { ending: null, report: null };
+
+  // Mock 55v55 skirmish from top-bar button does not alter campaign world casualties/positions
+  if (battle.isMock) {
+    pushLog(state, `模擬合戦（55対55）終了：${outcome.winner === 'ally' ? '味方優勢' : outcome.winner === 'enemy' ? '敵優勢' : '引き分け'}`, 'info');
+    return { ending: null, report: { isMock: true, outcome } };
+  }
+
+  state.battleCount += 1;
+  const allySquad = state.squads[battle.allySquadId];
+  const enemySquad = state.squads[battle.enemySquadId];
+
+  const report = {
+    winner: outcome.winner,
+    pushRatio: outcome.pushRatio,
+    knockback: { distA: 0, distB: 0 },
+    casualtiesAlly: 0,
+    casualtiesEnemy: 0,
+    injured: [],
+    captured: [],
+    defected: [],
+    protagonistDead: false,
+    personalGoldEarned: 0,
+  };
+
+  // 1) Persist casualties, kills, XP, injury/capture/death per general
+  for (const rec of Object.values(outcome.summaryByGeneral)) {
+    const gen = state.generals[rec.generalId];
+    if (!gen) continue;
+
+    const isAllyGen = allySquad && allySquad.generalIds.includes(gen.id);
+    const lostSoldiers = Math.max(0, gen.soldiers - rec.survivingSoldiers);
+    gen.soldiers = Math.max(0, rec.survivingSoldiers);
+    gen.kills = (gen.kills || 0) + rec.kills;
+
+    if (isAllyGen) report.casualtiesAlly += lostSoldiers;
+    else report.casualtiesEnemy += lostSoldiers;
+
+    // XP & Growth
+    const won = (isAllyGen && outcome.winner === 'ally') || (!isAllyGen && outcome.winner === 'enemy');
+    const xpGain =
+      TUNING.growth.xpPerBattleParticipation +
+      rec.kills * TUNING.growth.xpPerKill +
+      (won ? TUNING.growth.xpPerWinBonus : 0);
+    grantGeneralXp(state, gen, xpGain);
+
+    // Mid-battle defection persistence
+    if (rec.defected && allySquad && enemySquad) {
+      const targetSquad = rec.finalSide === 'ally' ? allySquad : enemySquad;
+      const fromSquad = rec.finalSide === 'ally' ? enemySquad : allySquad;
+      fromSquad.generalIds = fromSquad.generalIds.filter((id) => id !== gen.id);
+      if (targetSquad.generalIds.length < TUNING.battle.maxGeneralsPerSquad && !targetSquad.generalIds.includes(gen.id)) {
+        targetSquad.generalIds.push(gen.id);
+      }
+      gen.factionId = targetSquad.factionId;
+      gen.squadId = targetSquad.id;
+      gen.loyalty = 58;
+      report.defected.push(gen.name);
+      pushLog(state, `【寝返り】${gen.name} が ${state.factions[gen.factionId].name} へ寝返った！`, 'warn');
+      continue;
+    }
+
+    // General fell in battle -> Injury / Capture / Protagonist Death
+    if (!rec.aliveGeneral) {
+      if (gen.isProtagonist) {
+        const roll = Math.random();
+        if (roll < TUNING.growth.protagonistDeathHpChance) {
+          gen.status = 'dead';
+          gen.hp = 0;
+          report.protagonistDead = true;
+          pushLog(state, `【戦死】主人公 ${gen.name} は激戦の果てに命を落とした…。`, 'danger');
+        } else if (roll < TUNING.growth.protagonistDeathHpChance + TUNING.growth.protagonistCaptureChance) {
+          gen.status = 'captured';
+          gen.capturedBy = enemySquad ? enemySquad.factionId : 'crimson';
+          gen.hp = Math.round(gen.maxHp * 0.25);
+          report.captured.push(gen.name);
+          pushLog(state, `【捕縛】主人公 ${gen.name} は敵軍に捕らえられた！`, 'danger');
+        } else {
+          gen.status = 'injured';
+          gen.injuryDays = TUNING.growth.protagonistInjuryDays;
+          gen.hp = Math.round(gen.maxHp * 0.3);
+          report.injured.push(gen.name);
+          pushLog(state, `【負傷】主人公 ${gen.name} は重傷を負いつつも辛うじて生還した（療養${gen.injuryDays}日）。`, 'warn');
+        }
+      } else {
+        const opponentWon = !won;
+        if (opponentWon && !gen.isRuler && Math.random() < 0.32) {
+          gen.status = 'captured';
+          gen.capturedBy = isAllyGen ? enemySquad?.factionId : allySquad?.factionId;
+          gen.hp = Math.round(gen.maxHp * 0.3);
+          report.captured.push(gen.name);
+          pushLog(state, `【捕縛】${gen.name} が捕縛された！`, isAllyGen ? 'danger' : 'good');
+        } else {
+          gen.status = 'injured';
+          gen.injuryDays = TUNING.growth.protagonistInjuryDays;
+          gen.hp = Math.round(gen.maxHp * 0.35);
+          report.injured.push(gen.name);
+          pushLog(state, `【負傷】${gen.name} が負傷離脱（療養${gen.injuryDays}日）。`, 'warn');
+        }
+      }
+    } else {
+      gen.hp = Math.max(20, Math.round(gen.maxHp * Math.max(0.3, rec.hpRatio)));
+    }
+  }
+
+  // 2) Proportional directional knockback on the field map
+  if (allySquad && enemySquad) {
+    report.knockback = applyFieldKnockback(allySquad, enemySquad, outcome.pushRatio);
+  }
+
+  // 3) Personal spoils, Merit, and decoupled Evaluation (SPEC §1.5)
+  const protagRec = outcome.summaryByGeneral[state.protagonist.generalId];
+  const protagKills = protagRec ? protagRec.kills : 0;
+  const meritGain = (outcome.winner === 'ally' ? 28 : outcome.winner === 'draw' ? 12 : 6) + protagKills * 6;
+  state.protagonist.merit += meritGain;
+
+  // Evaluation intentionally diverges from raw merit (politics/luck/order compliance)
+  const noise = 1 + (Math.random() * 2 - 1) * TUNING.growth.meritEvaluationNoise;
+  const evalGain = Math.max(1, Math.round(meritGain * noise * 0.78));
+  state.protagonist.evaluation += evalGain;
+
+  if (outcome.winner === 'ally') {
+    report.personalGoldEarned = TUNING.domestic.battleWinPersonalBonus + protagKills * 5;
+    state.protagonist.personalGold += report.personalGoldEarned;
+    if (allySquad && state.factions[allySquad.factionId]) {
+      state.factions[allySquad.factionId].treasury += TUNING.domestic.battleWinFactionBonus;
+    }
+  } else if (outcome.winner === 'draw') {
+    report.personalGoldEarned = TUNING.domestic.battleDrawPersonalBonus;
+    state.protagonist.personalGold += report.personalGoldEarned;
+  }
+
+  // If a squad has zero alive generals left (all injured/captured), teleport to friendly capital to regroup
+  for (const sq of [allySquad, enemySquad]) {
+    if (!sq) continue;
+    if (getSquadAliveCount(state, sq).generals === 0) {
+      const cap = Object.values(state.bases).find((b) => b.owner === sq.factionId);
+      if (cap) {
+        sq.x = cap.x;
+        sq.y = cap.y;
+        sq.stationedBaseId = cap.id;
+      }
+    }
+  }
+
+  const label =
+    outcome.winner === 'ally' ? '勝利' : outcome.winner === 'enemy' ? '敗北' : '引き分け';
+  pushLog(
+    state,
+    `【合戦結果:${label}】味方損耗${report.casualtiesAlly}兵 / 敵損耗${report.casualtiesEnemy}兵 / 後退(味方${report.knockback.distA}・敵${report.knockback.distB})`,
+    outcome.winner === 'ally' ? 'good' : 'warn'
+  );
+
+  state.lastBattleReport = report;
+
+  // 4) Check Protagonist Death ending
+  let ending = null;
+  if (report.protagonistDead) {
+    ending = {
+      type: 'protagonist_dead',
+      title: '名もなき武将の戦死',
+      summary: `第${state.day}日、主人公レンは戦場の露と消えた。勢力同士の戦争はなおも続くが、一人の兵士の物語はここで幕を閉じる。`,
+      day: state.day,
+    };
+  }
+
+  return { ending, report };
+}

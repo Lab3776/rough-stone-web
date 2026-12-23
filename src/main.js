@@ -3,6 +3,7 @@
 // ============================================================================
 
 import { createInitialState, pushLog } from './core/state.js';
+import { applyBattleResultToState } from './sim/battleResolution.js';
 import {
   checkStorageAvailability,
   saveToLocalStorage,
@@ -219,6 +220,25 @@ class RoughStoneApp {
     pushLog(this.state, `【終了】${endingObj.title}`, endingObj.type === 'allied_unification' ? 'good' : 'danger');
     this.autoSave();
     this.navigate('ending');
+  }
+
+  onBattleResolved(battle) {
+    if (!this.state) {
+      this.navigate('title');
+      return;
+    }
+    const { ending, report } = applyBattleResultToState(this.state, battle);
+    this.state.activeBattle = null;
+    this.activeBattleSim = null;
+    this.autoSave();
+    if (ending) {
+      this.triggerEnding(ending);
+      return;
+    }
+    this.navigate('field');
+    if (report && !report.isMock) {
+      this.toast(`合戦終了: 味方損耗${report.casualtiesAlly}兵 / 敵損耗${report.casualtiesEnemy}兵`);
+    }
   }
 
   navigate(screenName) {

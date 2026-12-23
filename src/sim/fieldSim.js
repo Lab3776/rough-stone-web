@@ -315,6 +315,18 @@ export function stepFieldSim(state, rawDt, callbacks = {}) {
     state.day += 1;
     events.dayChanged = true;
 
+    // Injury recovery countdown for generals
+    for (const g of Object.values(state.generals)) {
+      if (g.status === 'injured') {
+        g.injuryDays = Math.max(0, (g.injuryDays || 1) - 1);
+        if (g.injuryDays <= 0) {
+          g.status = 'alive';
+          g.hp = g.maxHp;
+          pushLog(state, `【復帰】${g.name} の傷が癒え、戦線へ復帰した。`, 'good');
+        }
+      }
+    }
+
     // Garrison recovery for stationed squads
     for (const sq of Object.values(state.squads)) {
       if (!sq.stationedBaseId) continue;
