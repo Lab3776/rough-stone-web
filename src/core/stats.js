@@ -62,6 +62,45 @@ export function computeGeneralDerivedStats(general) {
 }
 
 /**
+ * Computes soldier HP/ATK/DEF driven by the commanding general's stats (primarily leadership),
+ * completely independent of general.level (no per-soldier XP).
+ */
+export function computeSoldierStatsForGeneral(general, troopDef) {
+  const s = TUNING.stats.soldierScaling;
+  const lead = Math.max(1, Number(general?.leadership) || 40);
+  const might = Math.max(1, Number(general?.might) || 40);
+  const charm = Math.max(1, Number(general?.charm) || 40);
+  const vit = Math.max(1, Number(general?.vitality) || 40);
+  const intel = Math.max(1, Number(general?.intelligence) || 40);
+
+  const isMagicTroop = troopDef?.damageType === 'magic' || troopDef?.id === 'mage';
+  const hpMult = s.baseScale + lead * s.hpLeadershipFactor + charm * s.hpCharmFactor;
+  const atkMult =
+    s.baseScale +
+    lead * s.atkLeadershipFactor +
+    (isMagicTroop ? intel * s.atkIntFactorForMagic : might * s.atkMightFactor);
+  const defMult = s.baseScale + lead * s.defLeadershipFactor + vit * s.defVitalityFactor;
+
+  const prefAtk =
+    general && troopDef && general.troopType === general.preferredTroop
+      ? TUNING.battle.preferredTroopAtkBonus
+      : 1.0;
+  const prefDef =
+    general && troopDef && general.troopType === general.preferredTroop
+      ? TUNING.battle.preferredTroopDefBonus
+      : 1.0;
+
+  return {
+    hp: Math.max(12, Math.round((troopDef?.hp || 60) * hpMult)),
+    atk: Math.max(4, Math.round((troopDef?.atk || 12) * atkMult * prefAtk)),
+    def: Math.max(2, Math.round((troopDef?.def || 8) * defMult * prefDef)),
+    hpMult,
+    atkMult,
+    defMult,
+  };
+}
+
+/**
  * Synchronizes a general's derived stats (maxHp, atk, def) from its 5 core stats.
  */
 export function syncGeneralDerivedStats(general, { keepHpRatio = false, fullHeal = false } = {}) {

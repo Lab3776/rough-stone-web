@@ -6,7 +6,7 @@
 import { TUNING } from '../config/tuning.js';
 import { TROOP_TYPES } from '../data/worldData.js';
 import { getSquadCostCap, getSquadCurrentCost, getProtagonistRankInfo } from '../core/state.js';
-import { formatGrowthSummary, applyManualStatAllocation, STAT_KEYS, STAT_META } from '../core/stats.js';
+import { formatGrowthSummary, applyManualStatAllocation, computeSoldierStatsForGeneral, STAT_KEYS, STAT_META } from '../core/stats.js';
 import {
   getEditableSquadIds,
   canEditGeneralInSquad,
@@ -86,6 +86,7 @@ export function mountFormationScreen(root, app) {
                   const g = state.generals[gid];
                   const tr = TROOP_TYPES[g.troopType] || TROOP_TYPES.spear;
                   const pref = TROOP_TYPES[g.preferredTroop] || TROOP_TYPES.spear;
+                  const soldierStats = computeSoldierStatsForGeneral(g, tr);
                   const editable = canEditGeneralInSquad(state, squad, gid, idx);
                   const matched = g.troopType === g.preferredTroop;
                   const statusLabel =
@@ -123,7 +124,10 @@ export function mountFormationScreen(root, app) {
                             )
                             .join('')}
                         </div>
-                        <div class="muted" style="font-size:11px;">性格: ${g.personality} / 戦闘値 HP:${g.maxHp} 攻:${g.atk} 防:${g.def}</div>
+                        <div class="muted" style="font-size:11px;">性格: ${g.personality} / 武将 HP:${g.maxHp} 攻:${g.atk} 防:${g.def}</div>
+                        <div class="muted" style="font-size:11px;color:#9ed4ff;" data-soldier-stats="${gid}">
+                          指揮兵(${tr.name}・統率連動): HP ${soldierStats.hp} / 攻 ${soldierStats.atk} / 防 ${soldierStats.def}
+                        </div>
                         ${
                           g.isProtagonist && (g.unspentStatPoints || 0) > 0
                             ? `<div class="alloc-inline-box" data-formation-alloc="${gid}">

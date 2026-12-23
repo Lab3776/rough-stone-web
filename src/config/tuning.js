@@ -27,6 +27,17 @@ export const TUNING = {
     magicAtkPerInt: 0.48,
     magicAtkPerCharm: 0.12,
     maxStatValue: 150,
+    // Soldier combat stats scale with general's stats (primarily leadership), NOT general level
+    soldierScaling: {
+      baseScale: 0.65,
+      hpLeadershipFactor: 0.0095,
+      hpCharmFactor: 0.0025,
+      atkLeadershipFactor: 0.009,
+      atkMightFactor: 0.003,
+      atkIntFactorForMagic: 0.005,
+      defLeadershipFactor: 0.01,
+      defVitalityFactor: 0.002,
+    },
   },
 
   // --------------------------------------------------------------------------
@@ -169,7 +180,6 @@ export const TUNING = {
     feRollStatGain: 1,
     manualStatPointGain: 1,
     levelUpHealRatio: 0.16,
-    soldierPowerPerLevel: 0.08,
     protagonistDeathHpChance: 0.25,   // lethal chance if protagonist falls in battle
     protagonistCaptureChance: 0.30,   // captured chance if not killed
     protagonistInjuryDays: 4,

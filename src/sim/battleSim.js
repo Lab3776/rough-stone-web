@@ -10,6 +10,7 @@ import { TUNING } from '../config/tuning.js';
 import { TROOP_TYPES } from '../data/worldData.js';
 import {
   computeGeneralDerivedStats,
+  computeSoldierStatsForGeneral,
   applyGeneralLevelUp,
   applyManualStatAllocation,
   formatGainsText,
@@ -124,8 +125,8 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
       const tr = TROOP_TYPES[gen.troopType] || TROOP_TYPES.spear;
       const prefAtk = gen.troopType === gen.preferredTroop ? TUNING.battle.preferredTroopAtkBonus : 1.0;
       const prefDef = gen.troopType === gen.preferredTroop ? TUNING.battle.preferredTroopDefBonus : 1.0;
-      const levelScale = 1 + (gen.level - 1) * TUNING.growth.soldierPowerPerLevel;
       const derived = computeGeneralDerivedStats(gen);
+      const soldierStats = computeSoldierStatsForGeneral(gen, tr);
 
       const genUnitId = nextUid++;
       units.push({
@@ -208,10 +209,10 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
           vx: 0,
           vy: 0,
           facingX: fwdX,
-          hp: Math.round(tr.hp * levelScale),
-          maxHp: Math.round(tr.hp * levelScale),
-          atk: tr.atk * prefAtk * levelScale,
-          def: tr.def * prefDef * levelScale,
+          hp: soldierStats.hp,
+          maxHp: soldierStats.hp,
+          atk: soldierStats.atk,
+          def: soldierStats.def,
           speed: TUNING.battle.soldierMoveSpeed * tr.speed,
           range: getAttackRange(tr.id, false),
           attackCd: Math.random() * 0.5,
@@ -290,12 +291,26 @@ function triggerShake(battle, mag, duration = 0.22) {
   battle.shakeTimer = Math.max(battle.shakeTimer, duration);
 }
 
-function syncBattleGeneralCombatStats(genUnit) {
+function syncBattleGeneralCombatStats(battle, genUnit) {
   const derived = computeGeneralDerivedStats(genUnit);
   genUnit.maxHp = derived.maxHp;
   genUnit.atk = Math.round(derived.atk * (genUnit.prefAtk || 1));
   genUnit.def = Math.round(derived.def * (genUnit.prefDef || 1));
   genUnit.magicAtk = Math.round(derived.magicAtk * (genUnit.prefAtk || 1));
+
+  // Also refresh commanding general's living soldiers immediately (leadership-linked!)
+  if (battle && battle.units) {
+    const tr = TROOP_TYPES[genUnit.troopType] || TROOP_TYPES.spear;
+    const sStats = computeSoldierStatsForGeneral(genUnit, tr);
+    for (const s of battle.units) {
+      if (!s.alive || s.isGeneral || s.leaderUid !== genUnit.uid) continue;
+      const hpDelta = Math.max(0, sStats.hp - s.maxHp);
+      s.maxHp = sStats.hp;
+      if (hpDelta > 0) s.hp = Math.min(s.maxHp, s.hp + hpDelta);
+      s.atk = sStats.atk;
+      s.def = sStats.def;
+    }
+  }
 }
 
 export function grantBattleXpToGeneral(battle, genUnit, xpAmount) {
@@ -304,7 +319,7 @@ export function grantBattleXpToGeneral(battle, genUnit, xpAmount) {
   while (genUnit.xp >= genUnit.nextXp) {
     genUnit.xp -= genUnit.nextXp;
     const res = applyGeneralLevelUp(genUnit, { isProtagonist: genUnit.isProtagonist });
-    syncBattleGeneralCombatStats(genUnit);
+    syncBattleGeneralCombatStats(battle, genUnit);
     const gainsText = formatGainsText(res.gains);
     const ev = {
       generalId: genUnit.generalId,
@@ -350,7 +365,7 @@ export function allocateProtagonistBattleStat(battle, statKey) {
   if (!protag) return { ok: false, error: '主人公が見つかりません。' };
   const res = applyManualStatAllocation(protag, statKey);
   if (!res.ok) return res;
-  syncBattleGeneralCombatStats(protag);
+  syncBattleGeneralCombatStats(battle, protag);
   addEffect(battle, {
     type: 'ring',
     x: protag.x,

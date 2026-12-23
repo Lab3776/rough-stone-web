@@ -8,6 +8,7 @@
 import { TUNING } from '../config/tuning.js';
 import { TROOP_TYPES } from '../data/worldData.js';
 import { getSquadAliveCount, getFactionBaseCount, pushLog } from '../core/state.js';
+import { computeSoldierStatsForGeneral } from '../core/stats.js';
 import { processPeriodicIncome } from './domesticSim.js';
 import { stepProtagonistDaily, checkLordOrderCompletion } from './protagonistSim.js';
 
@@ -103,8 +104,8 @@ function getSquadCombatPower(state, squad) {
     const g = state.generals[gid];
     if (!g || g.status !== 'alive') continue;
     const tr = TROOP_TYPES[g.troopType] || TROOP_TYPES.spear;
-    const prefBonus = g.troopType === g.preferredTroop ? 1.18 : 1.0;
-    power += (g.atk * 2.2 + g.def * 1.5 + g.hp * 0.12) + g.soldiers * (tr.atk + tr.def * 0.6) * prefBonus;
+    const sStats = computeSoldierStatsForGeneral(g, tr);
+    power += (g.atk * 2.2 + g.def * 1.5 + g.hp * 0.12) + g.soldiers * (sStats.atk + sStats.def * 0.7 + sStats.hp * 0.08);
   }
   return Math.max(1, power);
 }
