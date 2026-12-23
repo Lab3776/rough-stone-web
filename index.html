@@ -1,16 +1,54 @@
 <!DOCTYPE html>
 <html lang="ja">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex, nofollow">
-<title>Rough Stone</title>
-<style>body{font-family:sans-serif;background:#1a2030;color:#e8ecf4;display:grid;place-items:center;min-height:100vh;margin:0}main{text-align:center;padding:2rem}</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%23192235'/><path d='M8 22 L16 6 L24 22 Z' fill='%233b9eff' stroke='%23f6c453' stroke-width='2'/></svg>">
+  <title>Rough Stone</title>
+  <link rel="stylesheet" href="./styles/main.css">
 </head>
 <body>
-<main>
-<h1>Rough Stone</h1>
-<p>合戦アプリ（開発中）。土台を構築しています。</p>
-</main>
+  <div id="app" class="app-root">
+    <!-- Persistent Sprite Error / Retry Banner (never hides image failure) -->
+    <div id="sprite-error-banner" class="error-banner hidden" role="alert">
+      <span id="sprite-error-text">スプライト画像の読み込みに失敗しました。</span>
+      <button id="btn-sprite-retry" type="button" class="btn btn-sm btn-danger">再取得</button>
+    </div>
+
+    <!-- Active Screen Mount -->
+    <main id="screen-root" class="screen-root"></main>
+
+    <!-- Toast Notifications -->
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+    <!-- Save / Export / Import Modal -->
+    <div id="save-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="save-modal-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="save-modal-title">セーブ・ロード管理</h2>
+          <button id="btn-close-save-modal" type="button" class="btn btn-sm btn-ghost">閉じる</button>
+        </div>
+        <div class="modal-body">
+          <div id="save-storage-status" class="status-pill"></div>
+          <div class="modal-actions-row">
+            <button id="btn-modal-save" type="button" class="btn btn-primary">ローカル保存</button>
+            <button id="btn-modal-load" type="button" class="btn btn-secondary">ローカル読込</button>
+            <button id="btn-modal-download" type="button" class="btn btn-secondary">JSON書き出し</button>
+            <button id="btn-modal-clear" type="button" class="btn btn-danger">保存削除</button>
+          </div>
+          <label class="field-label" for="save-json-textarea">セーブデータ JSON（書き出しコピー / 貼り付け読み込み）</label>
+          <textarea id="save-json-textarea" class="json-textarea" rows="8" placeholder="ここにセーブJSONを貼り付けて「JSONから読み込み」を押せます"></textarea>
+          <div class="modal-actions-row">
+            <button id="btn-modal-fill-export" type="button" class="btn btn-sm btn-ghost">現在の状態をJSON表示</button>
+            <button id="btn-modal-import-json" type="button" class="btn btn-sm btn-primary">JSONから読み込み</button>
+          </div>
+          <div id="save-modal-feedback" class="modal-feedback"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
 </body>
 </html>

@@ -1,0 +1,173 @@
+// ============================================================================
+// Rough Stone - Central Tuning File (調整数値の集約ファイル)
+// All gameplay balance, timing, layout, and system constants live here.
+// ============================================================================
+
+export const TUNING = {
+  meta: {
+    title: 'Rough Stone',
+    saveKey: 'rough_stone_save_v1',
+    saveVersion: 1,
+    maxEventLog: 80,
+  },
+
+  // --------------------------------------------------------------------------
+  // Field (Overworld) Simulation
+  // --------------------------------------------------------------------------
+  field: {
+    mapWidth: 2400,
+    mapHeight: 1500,
+    baseSquadSpeed: 108,        // px/sec at 1x speed
+    roadSpeedMultiplier: 1.28,
+    speedPresets: [0, 1, 2, 4], // Pause, 1x, 2x, 4x
+    contactRadius: 42,          // distance between opposing squads to trigger battle
+    baseInteractRadius: 56,     // distance to enter / capture a base
+    battleCooldownSec: 3.5,     // grace period after knockback before same pair re-engages
+    knockbackMinDist: 75,       // winner / pusher slight recoil
+    knockbackMaxDist: 240,      // loser / pushed-back strong recoil
+    aiThinkIntervalSec: 0.65,   // AI world squad decision cadence
+    aiAutoBattleResolveSec: 2.2,// duration of off-screen AI-vs-AI skirmish ticks
+    baseCaptureRatePerSec: 24,  // progress % per second when unopposed squad sits on enemy/neutral base
+    daySeconds: 8.0,            // 1 in-game day = 8 real seconds at 1x
+    incomeIntervalDays: 3,      // treasury & salary payout every N days
+    garrisonRegenPerDay: 2,     // soldiers recovered per day while stationed at allied base
+    maxSquadsPerFaction: 4,
+    aiSpawnCooldownDays: 6,
+  },
+
+  // --------------------------------------------------------------------------
+  // Battle (55 vs 55 Dragon Force + Mobile Legends Hybrid)
+  // --------------------------------------------------------------------------
+  battle: {
+    arenaWidth: 1600,
+    arenaHeight: 1000,
+    // Allies spawn bottom-left, advance toward top-right. Enemies mirror top-right -> bottom-left.
+    allySpawnOrigin: { x: 240, y: 780 },
+    enemySpawnOrigin: { x: 1360, y: 220 },
+    maxGeneralsPerSquad: 5,
+    maxSoldiersPerGeneral: 10,  // 5 * (1 + 10) = 55 per side
+    durationSec: 60,            // ~1 minute target per battle (SPEC §2)
+    triangleAdvantage: 1.35,    // 槍 > 騎馬 > 弓 > 槍
+    triangleDisadvantage: 0.75,
+    preferredTroopAtkBonus: 1.22,
+    preferredTroopDefBonus: 1.15,
+    generalMoveSpeed: 118,
+    soldierMoveSpeed: 124,
+    protagonistSpeedBonus: 1.18,
+    attackRangeMelee: 44,
+    attackRangeSpear: 54,
+    attackRangeArcher: 235,
+    attackRangeDragon: 135,
+    projectileSpeed: 420,
+    arrowDamageScale: 0.92,
+    hitFlashSec: 0.14,
+    pushGaugeMax: 100,          // -100 (enemy pushed to bottom-left) .. +100 (ally pushed to top-right)
+    rebellionCheckIntervalSec: 6.0,
+    lowLoyaltyDefectionThreshold: 28,
+    midBattleDefectionChance: 0.22,
+    // Protagonist MOBA Skills (no in-battle shop)
+    skills: {
+      cleave: {
+        id: 'cleave',
+        name: '薙ぎ払い',
+        shortLabel: '薙',
+        cooldownSec: 5.5,
+        radius: 105,
+        damageMult: 1.85,
+        knockback: 55,
+      },
+      dash: {
+        id: 'dash',
+        name: '突貫',
+        shortLabel: '突',
+        cooldownSec: 8.0,
+        distance: 185,
+        radius: 68,
+        damageMult: 1.45,
+        knockback: 85,
+      },
+      rally: {
+        id: 'rally',
+        name: '鼓舞',
+        shortLabel: '鼓',
+        cooldownSec: 12.0,
+        radius: 220,
+        healRatio: 0.22,
+        atkBuffSec: 6.0,
+        atkBuffMult: 1.28,
+      },
+    },
+    normalAttackCooldownSec: 0.52,
+    // AI Personality thresholds (intelligence & aggression 0..100)
+    aiRecklessAggression: 72,
+    aiRecklessMaxInt: 45,
+    aiDisobeyDefendChance: 0.55,
+  },
+
+  // --------------------------------------------------------------------------
+  // Formation & Unit Cost
+  // --------------------------------------------------------------------------
+  formation: {
+    baseSquadCostAllowance: 20, // base plus leader's leadership/charm contribution
+    leadershipCostFactor: 0.28,
+    charmCostFactor: 0.18,
+    dragonMaxPerGeneral: 2,
+    dragonUnitCost: 9,
+  },
+
+  // --------------------------------------------------------------------------
+  // Domestic Affairs & Economy (Personal vs Faction)
+  // --------------------------------------------------------------------------
+  domestic: {
+    replenishCostPerSoldier: 12,
+    replenishCostPerDragon: 120,
+    recruitBaseCost: 220,
+    personalSalaryByRank: [35, 65, 110, 220],
+    battleWinPersonalBonus: 70,
+    battleDrawPersonalBonus: 25,
+    battleWinFactionBonus: 180,
+    itemPrices: {
+      medicine: 50,
+      rations: 40,
+      warhorse: 130,
+    },
+    giftLoyaltyGain: 14,
+    goldGiftAmount: 40,
+    goldGiftLoyaltyGain: 9,
+  },
+
+  // --------------------------------------------------------------------------
+  // Growth, Loyalty, Rank & Protagonist Survival
+  // --------------------------------------------------------------------------
+  growth: {
+    xpPerKill: 14,
+    xpPerGeneralKill: 60,
+    xpPerBattleParticipation: 35,
+    xpPerWinBonus: 45,
+    xpBaseToLevel: 100,
+    xpLevelScale: 1.35,
+    levelUpStatGain: { hp: 18, atk: 3, def: 2, leadership: 2, charm: 1 },
+    soldierPowerPerLevel: 0.08,
+    protagonistDeathHpChance: 0.55,   // lethal chance if protagonist falls in battle
+    protagonistCaptureChance: 0.25,   // captured chance if not killed
+    protagonistInjuryDays: 4,
+    captureRansomCost: 140,
+    captureEscapeChance: 0.48,
+    orderIntervalDays: 4,
+    meritEvaluationNoise: 0.45,       // decouples merit from evaluation/promotion
+    promotionEvalThresholds: [0, 45, 115, 240],
+  },
+
+  // --------------------------------------------------------------------------
+  // Visuals & Outlines
+  // --------------------------------------------------------------------------
+  visuals: {
+    allyOutlineColor: '#2998ff',
+    enemyOutlineColor: '#ff384c',
+    neutralColor: '#9aa4b8',
+    outlineThickness: 2,
+    spriteDrawHeightGeneral: 64,
+    spriteDrawHeightSoldier: 44,
+    spriteDrawHeightDragon: 78,
+  },
+};
