@@ -50,12 +50,15 @@ export function migrateSaveState(st, fromVersion) {
       });
     }
   }
-  // Ensure RS-0002 equipment fields exist on any v2 save as well
+  // Ensure RS-0002 equipment & dual-role fields exist on any v2 save as well
   if (st.protagonist && !Array.isArray(st.protagonist.equipmentBag)) {
     st.protagonist.equipmentBag = [];
   }
-  for (const g of Object.values(st.generals || {})) {
+  for (const [gid, g] of Object.entries(st.generals || {})) {
+    const tmpl = TEMPLATE_BY_ID[gid];
     if (!Array.isArray(g.equipment)) g.equipment = [];
+    if (!g.primaryRole) g.primaryRole = tmpl?.primaryRole || 'fighter';
+    if (!g.secondaryRole) g.secondaryRole = tmpl?.secondaryRole || 'tank';
   }
   return { state: st, migrated };
 }

@@ -4,7 +4,7 @@
 // ============================================================================
 
 import { TUNING } from '../config/tuning.js';
-import { TROOP_TYPES, EQUIPMENT_CATALOG } from '../data/worldData.js';
+import { TROOP_TYPES, EQUIPMENT_CATALOG, ROLES } from '../data/worldData.js';
 import { getSquadCostCap, getSquadCurrentCost, getProtagonistRankInfo } from '../core/state.js';
 import {
   formatGrowthSummary,
@@ -78,7 +78,7 @@ export function mountFormationScreen(root, app) {
             </div>
 
             <p class="muted" style="margin:0;">
-              ${rank.desc}（コスト上限は部隊最高の統率力・魅力で決定。三すくみ: 槍＞騎馬＞弓＞槍）
+              ${rank.desc}（コスト上限は部隊最高の統率力・魅力で決定。相性: 槍＞騎馬＞弓＞槍 ／ 重装は物理・弓に強く魔道に弱 ／ 魔道は重装に強く騎馬に弱）
             </p>
 
             ${
@@ -93,6 +93,8 @@ export function mountFormationScreen(root, app) {
                   const g = state.generals[gid];
                   const tr = TROOP_TYPES[g.troopType] || TROOP_TYPES.spear;
                   const pref = TROOP_TYPES[g.preferredTroop] || TROOP_TYPES.spear;
+                  const rPrimary = ROLES[g.primaryRole] || ROLES.fighter;
+                  const rSecondary = ROLES[g.secondaryRole] || ROLES.tank;
                   const soldierStats = computeSoldierStatsForGeneral(g, tr);
                   const editable = canEditGeneralInSquad(state, squad, gid, idx);
                   const matched = g.troopType === g.preferredTroop;
@@ -111,6 +113,10 @@ export function mountFormationScreen(root, app) {
                           <strong>${g.name}</strong>
                           <span class="badge">Lv.${g.level}</span>
                           ${g.isProtagonist ? '<span class="badge badge-gold">主人公</span>' : ''}
+                          <span class="role-chip-pair" data-role-tags="${gid}" title="主ロール: ${rPrimary.desc} / 副ロール: ${rSecondary.desc}">
+                            <span class="role-tag" style="border-color:${rPrimary.color};color:${rPrimary.color};">主:${rPrimary.name}</span>
+                            <span class="role-tag role-sub" style="border-color:${rSecondary.color};color:${rSecondary.color};">副:${rSecondary.name}</span>
+                          </span>
                           ${matched ? '<span class="badge badge-green">得意一致!</span>' : `<span class="badge">得意:${pref.name}</span>`}
                           ${statusLabel}
                         </div>
@@ -220,12 +226,28 @@ export function mountFormationScreen(root, app) {
                     .join('')
             }
 
-            <div class="card" style="background:rgba(12,18,30,0.65);margin-top:8px;">
-              <h3>兵種とコスト一覧</h3>
+            <div class="card" id="troop-matchup-chart" style="background:rgba(12,18,30,0.65);margin-top:8px;">
+              <h3>兵種5種・相性表とコスト一覧</h3>
+              <div class="matchup-summary">
+                <span><strong>基本三すくみ:</strong> 槍 ＞ 騎馬 ＞ 弓 ＞ 槍</span>
+                <span><strong>重装兵:</strong> 物理・弓に強（被ダメ軽減） ／ 魔道に弱</span>
+                <span><strong>魔道兵:</strong> 重装に大ダメージ（1.62倍） ／ 騎馬に弱</span>
+              </div>
               <div class="muted" style="line-height:1.65;">
                 ${Object.values(TROOP_TYPES)
                   .map((t) => `<strong>${t.name}</strong> (コスト${t.cost}, 最大${t.maxCount}体): ${t.desc}`)
                   .join('<br>')}
+              </div>
+              <div style="border-top:1px solid var(--border-subtle);padding-top:6px;">
+                <strong style="font-size:12px;">ロール6種（主＋副の複合タグ）</strong>
+                <div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:4px;">
+                  ${Object.values(ROLES)
+                    .map(
+                      (r) =>
+                        `<span class="role-tag" style="border-color:${r.color};color:${r.color};" title="${r.desc}">${r.name}</span>`
+                    )
+                    .join('')}
+                </div>
               </div>
             </div>
           </div>

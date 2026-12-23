@@ -29,17 +29,43 @@ export function getTriangleMultiplier(attackerTroopId, defenderTroopId) {
   const atk = TROOP_TYPES[attackerTroopId];
   const def = TROOP_TYPES[defenderTroopId];
   if (!atk || !def) return { mult: 1.0, tag: 'normal' };
-  if (atk.strongAgainst && atk.strongAgainst === def.id) {
+
+  const aId = atk.id === 'guard' ? 'spear' : atk.id;
+  const dId = def.id === 'guard' ? 'spear' : def.id;
+
+  // Heavy & Mage matchup rules (RS-0002 Req 6)
+  // 重装は物理・弓に強く魔道に弱い / 魔道は重装に強く騎馬に弱い
+  if (aId === 'mage' && dId === 'heavy') {
+    return { mult: TUNING.battle.mageVsHeavyBonus, tag: 'strong' };
+  }
+  if (dId === 'heavy') {
+    if (aId === 'archer') {
+      return { mult: TUNING.battle.heavyVsArcherResist, tag: 'weak' };
+    }
+    if (aId === 'spear' || aId === 'cavalry') {
+      return { mult: TUNING.battle.heavyVsPhysicalResist, tag: 'weak' };
+    }
+  }
+  if (aId === 'cavalry' && dId === 'mage') {
+    return { mult: TUNING.battle.cavalryVsMageBonus, tag: 'strong' };
+  }
+  if (aId === 'mage' && dId === 'cavalry') {
+    return { mult: TUNING.battle.mageVsCavalryPenalty, tag: 'weak' };
+  }
+
+  // Classic weapon triangle: 槍 > 騎馬 > 弓 > 槍
+  if (
+    (aId === 'spear' && dId === 'cavalry') ||
+    (aId === 'cavalry' && dId === 'archer') ||
+    (aId === 'archer' && dId === 'spear')
+  ) {
     return { mult: TUNING.battle.triangleAdvantage, tag: 'strong' };
   }
-  if (atk.weakAgainst && atk.weakAgainst === def.id) {
-    return { mult: TUNING.battle.triangleDisadvantage, tag: 'weak' };
-  }
-  // Guard counts as spear for triangle defense
-  if (def.id === 'guard' && atk.strongAgainst === 'spear') {
-    return { mult: TUNING.battle.triangleAdvantage, tag: 'strong' };
-  }
-  if (def.id === 'guard' && atk.weakAgainst === 'spear') {
+  if (
+    (aId === 'cavalry' && dId === 'spear') ||
+    (aId === 'archer' && dId === 'cavalry') ||
+    (aId === 'spear' && dId === 'archer')
+  ) {
     return { mult: TUNING.battle.triangleDisadvantage, tag: 'weak' };
   }
   return { mult: 1.0, tag: 'normal' };
@@ -48,6 +74,7 @@ export function getTriangleMultiplier(attackerTroopId, defenderTroopId) {
 function getAttackRange(troopId, isGeneral) {
   const tr = TROOP_TYPES[troopId] || TROOP_TYPES.spear;
   if (tr.range === 'archer') return isGeneral ? TUNING.battle.attackRangeArcher + 15 : TUNING.battle.attackRangeArcher;
+  if (tr.range === 'mage') return isGeneral ? TUNING.battle.attackRangeMage + 15 : TUNING.battle.attackRangeMage;
   if (tr.range === 'dragon') return TUNING.battle.attackRangeDragon;
   if (tr.range === 'spear') return isGeneral ? TUNING.battle.attackRangeSpear + 6 : TUNING.battle.attackRangeSpear;
   return isGeneral ? TUNING.battle.attackRangeMelee + 8 : TUNING.battle.attackRangeMelee;
@@ -139,6 +166,8 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
         generalId: gen.id,
         name: gen.name,
         spriteKey: gen.spriteKey,
+        primaryRole: gen.primaryRole || 'fighter',
+        secondaryRole: gen.secondaryRole || 'tank',
         troopType: gen.troopType,
         x: gx,
         y: gy,
@@ -233,6 +262,8 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
           offsetPerp: sideShift,
           isDragon: Boolean(tr.isDragon),
           isElite: Boolean(tr.isElite),
+          isHeavy: Boolean(tr.isHeavy),
+          isMage: Boolean(tr.isMage),
         });
       }
     });
@@ -819,8 +850,8 @@ export function stepBattleSim(battle, rawDt) {
       u.vy = 0;
       u.facingX = target.x - u.x;
       if (u.attackCd <= 0) {
-        u.attackCd = (u.troopType === 'archer' ? 1.05 : u.isDragon ? 1.25 : 0.78) * (0.88 + Math.random() * 0.24);
-        if (u.troopType === 'archer' || u.isDragon) {
+        u.attackCd = (u.troopType === 'archer' || u.troopType === 'mage' ? 1.05 : u.isDragon ? 1.25 : 0.78) * (0.88 + Math.random() * 0.24);
+        if (u.troopType === 'archer' || u.troopType === 'mage' || u.isDragon) {
           battle.projectiles.push({
             x: u.x,
             y: u.y - 22,
@@ -830,7 +861,8 @@ export function stepBattleSim(battle, rawDt) {
             attackerUid: u.uid,
             side: u.side,
             isFire: u.isDragon,
-            speed: TUNING.battle.projectileSpeed * (u.isDragon ? 0.85 : 1.0),
+            isMagic: u.troopType === 'mage',
+            speed: TUNING.battle.projectileSpeed * (u.isDragon ? 0.85 : u.troopType === 'mage' ? 0.92 : 1.0),
             life: 1.5,
           });
         } else {
@@ -908,6 +940,9 @@ export function stepBattleSim(battle, rawDt) {
               dealDamage(battle, attacker, u, 0.85, 16, { isRanged: true });
             }
           }
+        } else if (p.isMagic) {
+          addEffect(battle, { type: 'burst', x: p.tx, y: p.ty, radius: 22, color: '#c084ff', life: 0.22, maxLife: 0.22 });
+          dealDamage(battle, attacker, target, 1.0, 0, { isRanged: true, isMagic: true });
         } else {
           dealDamage(battle, attacker, target, TUNING.battle.arrowDamageScale, 0, { isRanged: true });
         }

@@ -78,6 +78,11 @@ export const TUNING = {
     durationSec: 60,            // ~1 minute target per battle (SPEC §2)
     triangleAdvantage: 1.35,    // 槍 > 騎馬 > 弓 > 槍
     triangleDisadvantage: 0.75,
+    heavyVsArcherResist: 0.62,  // 重装は弓に対して大幅軽減
+    heavyVsPhysicalResist: 0.76,// 重装は槍・騎馬など物理に強い
+    mageVsHeavyBonus: 1.62,     // 魔道は重装に強い
+    cavalryVsMageBonus: 1.48,   // 騎馬は魔道に強い
+    mageVsCavalryPenalty: 0.76, // 魔道は騎馬に弱い
     preferredTroopAtkBonus: 1.22,
     preferredTroopDefBonus: 1.15,
     generalMoveSpeed: 118,
@@ -86,6 +91,7 @@ export const TUNING = {
     attackRangeMelee: 44,
     attackRangeSpear: 54,
     attackRangeArcher: 235,
+    attackRangeMage: 220,
     attackRangeDragon: 135,
     projectileSpeed: 420,
     arrowDamageScale: 0.92,

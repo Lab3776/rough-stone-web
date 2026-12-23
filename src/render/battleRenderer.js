@@ -208,6 +208,18 @@ export class BattleRenderer {
         ctx.beginPath();
         ctx.ellipse(u.x, u.y + 2, 15, 6, 0, 0, Math.PI * 2);
         ctx.stroke();
+      } else if (u.isHeavy) {
+        ctx.strokeStyle = 'rgba(186, 206, 232, 0.85)';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.ellipse(u.x, u.y + 2, 15, 6, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (u.isMage) {
+        ctx.strokeStyle = 'rgba(192, 132, 255, 0.85)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(u.x, u.y + 2, 14, 5.5, 0, 0, Math.PI * 2);
+        ctx.stroke();
       }
 
       // Draw sprite cropped directly from sprite-sheet.webp!
@@ -275,6 +287,15 @@ export class BattleRenderer {
         ctx.fillStyle = '#fff099';
         ctx.beginPath();
         ctx.arc(2, 0, 4, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (p.isMagic) {
+        ctx.fillStyle = '#b97aff';
+        ctx.beginPath();
+        ctx.arc(0, 0, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#f3e3ff';
+        ctx.beginPath();
+        ctx.arc(1.5, 0, 3, 0, Math.PI * 2);
         ctx.fill();
       } else {
         ctx.strokeStyle = p.side === 'ally' ? '#c8eeff' : '#ffc2c7';
