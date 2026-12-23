@@ -47,6 +47,10 @@ class SfxManager {
   skill() { this.playTone({ freq: 340, endFreq: 760, duration: 0.18, type: 'triangle', gain: 0.09 }); }
   capture() { this.playTone({ freq: 440, endFreq: 880, duration: 0.28, type: 'triangle', gain: 0.1 }); }
   defect() { this.playTone({ freq: 310, endFreq: 140, duration: 0.3, type: 'sawtooth', gain: 0.09 }); }
+  levelup() {
+    this.playTone({ freq: 523, endFreq: 784, duration: 0.14, type: 'triangle', gain: 0.09 });
+    setTimeout(() => this.playTone({ freq: 784, endFreq: 1046, duration: 0.2, type: 'triangle', gain: 0.09 }), 110);
+  }
 }
 
 export const sfx = new SfxManager();

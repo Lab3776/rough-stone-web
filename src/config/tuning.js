@@ -158,13 +158,17 @@ export const TUNING = {
   // Growth, Loyalty, Rank & Protagonist Survival
   // --------------------------------------------------------------------------
   growth: {
-    xpPerKill: 14,
-    xpPerGeneralKill: 60,
-    xpPerBattleParticipation: 35,
-    xpPerWinBonus: 45,
-    xpBaseToLevel: 100,
-    xpLevelScale: 1.35,
-    levelUpStatGain: { hp: 18, atk: 3, def: 2, leadership: 2, charm: 1 },
+    xpPerKill: 18,
+    xpPerGeneralKill: 75,
+    xpPerAssist: 7,
+    assistXpRadius: 240,
+    xpPerBattleParticipation: 25,
+    xpPerWinBonus: 40,
+    xpBaseToLevel: 80,
+    xpLevelScale: 1.38,
+    feRollStatGain: 1,
+    manualStatPointGain: 1,
+    levelUpHealRatio: 0.16,
     soldierPowerPerLevel: 0.08,
     protagonistDeathHpChance: 0.25,   // lethal chance if protagonist falls in battle
     protagonistCaptureChance: 0.30,   // captured chance if not killed

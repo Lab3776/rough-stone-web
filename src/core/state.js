@@ -36,11 +36,15 @@ export function createInitialState(mode = 'protagonist') {
 
   const generals = {};
   for (const g of GENERALS_TEMPLATE) {
+    const startLv = Math.max(1, g.level || 1);
+    const scaledNextXp = Math.round(
+      TUNING.growth.xpBaseToLevel * Math.pow(TUNING.growth.xpLevelScale, startLv - 1)
+    );
     generals[g.id] = syncGeneralDerivedStats(
       {
         ...cloneData(g),
         xp: 0,
-        nextXp: TUNING.growth.xpBaseToLevel,
+        nextXp: scaledNextXp,
         unspentStatPoints: 0,
         status: 'alive', // 'alive' | 'injured' | 'captured' | 'dead'
         injuryDays: 0,

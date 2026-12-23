@@ -4,7 +4,13 @@
 // ============================================================================
 
 import { TUNING } from '../config/tuning.js';
-import { createBattleInstance, stepBattleSim, forceFinishBattle } from '../sim/battleSim.js';
+import {
+  createBattleInstance,
+  stepBattleSim,
+  forceFinishBattle,
+  allocateProtagonistBattleStat,
+} from '../sim/battleSim.js';
+import { STAT_KEYS, STAT_META } from '../core/stats.js';
 import { BattleRenderer } from '../render/battleRenderer.js';
 import { applyFieldKnockback } from '../sim/fieldSim.js';
 
@@ -42,8 +48,9 @@ export function mountBattleScreen(root, app) {
             <div class="push-bar-fill" id="battle-push-fill" style="width:50%;"></div>
             <div class="push-bar-center"></div>
           </div>
-          <div style="display:flex;justify-content:space-between;font-size:11px;color:#b6c7e2;">
+          <div style="display:flex;justify-content:space-between;font-size:11px;color:#b6c7e2;gap:8px;flex-wrap:wrap;">
             <span>← 味方（左下・青輪郭）</span>
+            <span id="battle-protag-lv" style="color:#ffe285;font-weight:700;">主人公 Lv.1 (0/80 XP)</span>
             <span id="battle-fps-readout">FPS: --</span>
             <span>敵（右上・赤輪郭） →</span>
           </div>
@@ -60,6 +67,19 @@ export function mountBattleScreen(root, app) {
         </div>
 
         <div class="battle-event-banner hidden" id="battle-event-banner"></div>
+
+        <!-- Non-blocking MOBA-style In-Battle Level-Up Stat Allocation Bar -->
+        <div class="battle-levelup-bar hidden" id="battle-levelup-bar" aria-live="polite">
+          <div class="levelup-bar-title" id="levelup-bar-title">LEVEL UP! 割り振り +1pt（戦闘続行中）</div>
+          <div class="levelup-bar-btns" id="levelup-bar-btns">
+            ${STAT_KEYS.map(
+              (k) =>
+                `<button type="button" class="btn btn-sm btn-gold levelup-alloc-btn" data-alloc-stat="${k}" id="btn-alloc-${k}">
+                  ${STAT_META[k].short} <span data-alloc-val="${k}">0</span> <strong>+1</strong>
+                </button>`
+            ).join('')}
+          </div>
+        </div>
 
         <!-- Mobile Legends Style Left Virtual Joystick -->
         <div class="battle-moba-left">
@@ -237,6 +257,19 @@ export function mountBattleScreen(root, app) {
   bindActionBtn('#btn-skill-dash', () => { battle.input.skillRequested = 'dash'; });
   bindActionBtn('#btn-skill-rally', () => { battle.input.skillRequested = 'rally'; });
 
+  // Non-blocking in-battle stat allocation buttons
+  root.querySelectorAll('[data-alloc-stat]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const statKey = btn.dataset.allocStat;
+      const res = allocateProtagonistBattleStat(battle, statKey);
+      if (res.ok) {
+        app.sfx.levelup();
+        app.toast(`${res.statName} +${res.gain} → ${res.newValue}（即時反映）`);
+      }
+    });
+  });
+
   // Result modal handler
   let resultShown = false;
   const resultModal = root.querySelector('#battle-result-modal');
@@ -273,6 +306,12 @@ export function mountBattleScreen(root, app) {
   const timerEl = root.querySelector('#battle-timer');
   const pushFillEl = root.querySelector('#battle-push-fill');
   const fpsEl = root.querySelector('#battle-fps-readout');
+  const protagLvEl = root.querySelector('#battle-protag-lv');
+  const levelUpBar = root.querySelector('#battle-levelup-bar');
+  const levelUpTitle = root.querySelector('#levelup-bar-title');
+  const allocValEls = Object.fromEntries(
+    STAT_KEYS.map((k) => [k, root.querySelector(`[data-alloc-val="${k}"]`)])
+  );
   const cdCleave = root.querySelector('#cd-cleave');
   const cdDash = root.querySelector('#cd-dash');
   const cdRally = root.querySelector('#cd-rally');
@@ -281,6 +320,7 @@ export function mountBattleScreen(root, app) {
   const btnRally = root.querySelector('#btn-skill-rally');
   const eventBanner = root.querySelector('#battle-event-banner');
   let shownDefects = 0;
+  let shownLevelUps = 0;
   let bannerTimer = 0;
 
   const tick = (now) => {
@@ -297,6 +337,15 @@ export function mountBattleScreen(root, app) {
       eventBanner.classList.remove('hidden');
       bannerTimer = 3.2;
     }
+    if (battle.levelUpEvents.length > shownLevelUps) {
+      const latestLv = battle.levelUpEvents[battle.levelUpEvents.length - 1];
+      shownLevelUps = battle.levelUpEvents.length;
+      if (latestLv.isProtagonist) {
+        eventBanner.textContent = `【LEVEL UP!】${latestLv.name} Lv.${latestLv.level}（${latestLv.gainsText}）＋割り振り1pt！`;
+        eventBanner.classList.remove('hidden');
+        bannerTimer = 3.4;
+      }
+    }
     if (bannerTimer > 0) {
       bannerTimer -= dt;
       if (bannerTimer <= 0) eventBanner.classList.add('hidden');
@@ -307,6 +356,7 @@ export function mountBattleScreen(root, app) {
       if (ev === 'hit') app.sfx.hit();
       else if (ev === 'skill') app.sfx.skill();
       else if (ev === 'defect') app.sfx.defect();
+      else if (ev === 'levelup') app.sfx.levelup();
     }
 
     // FPS tracking
@@ -334,6 +384,23 @@ export function mountBattleScreen(root, app) {
     enemyCountEl.textContent = `${battle.enemyName}: ${eAlive}体`;
     timerEl.textContent = `${Math.ceil(battle.timeRemaining)}秒`;
     pushFillEl.style.width = `${Math.round((battle.pushGauge + 100) * 0.5)}%`;
+
+    // Protagonist live level, XP, and non-blocking stat allocation bar
+    const protagUnit = battle.protagonistUid
+      ? battle.units.find((u) => u.uid === battle.protagonistUid)
+      : null;
+    if (protagUnit) {
+      protagLvEl.textContent = `主人公 Lv.${protagUnit.level} (${protagUnit.xp}/${protagUnit.nextXp}XP) 武${protagUnit.might} 体${protagUnit.vitality}`;
+      if ((protagUnit.unspentStatPoints || 0) > 0 && !battle.finished) {
+        levelUpBar.classList.remove('hidden');
+        levelUpTitle.textContent = `LV.${protagUnit.level} 能力割り振り（残 ${protagUnit.unspentStatPoints}pt / 戦闘続行中）`;
+        for (const k of STAT_KEYS) {
+          if (allocValEls[k]) allocValEls[k].textContent = String(protagUnit[k]);
+        }
+      } else {
+        levelUpBar.classList.add('hidden');
+      }
+    }
 
     // Skill cooldown indicators
     const updateSkillBtn = (btn, labelEl, cd, defaultText) => {

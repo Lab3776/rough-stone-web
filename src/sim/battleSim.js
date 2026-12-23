@@ -8,6 +8,13 @@
 
 import { TUNING } from '../config/tuning.js';
 import { TROOP_TYPES } from '../data/worldData.js';
+import {
+  computeGeneralDerivedStats,
+  applyGeneralLevelUp,
+  applyManualStatAllocation,
+  formatGainsText,
+  STAT_META,
+} from '../core/stats.js';
 
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
@@ -93,11 +100,15 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
             preferredTroop: tmpl.preferredTroop,
             soldiers: 10,
             level: 2,
-            hp: 260,
-            maxHp: 260,
-            atk: 26,
-            def: 16,
-            intelligence: 60,
+            xp: 0,
+            nextXp: TUNING.growth.xpBaseToLevel,
+            unspentStatPoints: 0,
+            might: 52,
+            leadership: 54,
+            intelligence: 56,
+            charm: 52,
+            vitality: 56,
+            growthRates: { might: 55, leadership: 55, intelligence: 55, charm: 50, vitality: 55 },
             aggression: 65,
             loyalty: 75,
           },
@@ -114,6 +125,7 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
       const prefAtk = gen.troopType === gen.preferredTroop ? TUNING.battle.preferredTroopAtkBonus : 1.0;
       const prefDef = gen.troopType === gen.preferredTroop ? TUNING.battle.preferredTroopDefBonus : 1.0;
       const levelScale = 1 + (gen.level - 1) * TUNING.growth.soldierPowerPerLevel;
+      const derived = computeGeneralDerivedStats(gen);
 
       const genUnitId = nextUid++;
       units.push({
@@ -132,16 +144,29 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
         vx: 0,
         vy: 0,
         facingX: fwdX,
-        hp: gen.maxHp || gen.hp,
-        maxHp: gen.maxHp || gen.hp,
-        atk: gen.atk * prefAtk,
-        def: gen.def * prefDef,
+        level: gen.level || 1,
+        xp: gen.xp || 0,
+        nextXp: gen.nextXp || TUNING.growth.xpBaseToLevel,
+        unspentStatPoints: gen.unspentStatPoints || 0,
+        might: gen.might ?? 44,
+        leadership: gen.leadership ?? 44,
+        intelligence: gen.intelligence ?? 52,
+        charm: gen.charm ?? 46,
+        vitality: gen.vitality ?? 52,
+        growthRates: gen.growthRates ? { ...gen.growthRates } : { might: 55, leadership: 55, intelligence: 50, charm: 50, vitality: 55 },
+        prefAtk,
+        prefDef,
+        levelUpsInBattle: [],
+        hp: derived.maxHp,
+        maxHp: derived.maxHp,
+        atk: Math.round(derived.atk * prefAtk),
+        def: Math.round(derived.def * prefDef),
+        magicAtk: Math.round(derived.magicAtk * prefAtk),
         speed: TUNING.battle.generalMoveSpeed * tr.speed * (gen.isProtagonist ? TUNING.battle.protagonistSpeedBonus : 1),
         range: getAttackRange(gen.troopType, true),
         attackCd: Math.random() * 0.35,
         hitFlash: 0,
         alive: true,
-        intelligence: gen.intelligence ?? 60,
         aggression: gen.aggression ?? 60,
         loyalty: gen.loyalty ?? 70,
         defected: false,
@@ -245,6 +270,7 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
     finished: false,
     outcome: null, // { winner: 'ally'|'enemy'|'draw', pushRatio, reason, casualties, defectedGenerals }
     defectedGenerals: [],
+    levelUpEvents: [],
     soundEvents: [],
   };
 }
@@ -262,6 +288,81 @@ function addEffect(battle, eff) {
 function triggerShake(battle, mag, duration = 0.22) {
   battle.shakeMag = Math.max(battle.shakeMag, mag);
   battle.shakeTimer = Math.max(battle.shakeTimer, duration);
+}
+
+function syncBattleGeneralCombatStats(genUnit) {
+  const derived = computeGeneralDerivedStats(genUnit);
+  genUnit.maxHp = derived.maxHp;
+  genUnit.atk = Math.round(derived.atk * (genUnit.prefAtk || 1));
+  genUnit.def = Math.round(derived.def * (genUnit.prefDef || 1));
+  genUnit.magicAtk = Math.round(derived.magicAtk * (genUnit.prefAtk || 1));
+}
+
+export function grantBattleXpToGeneral(battle, genUnit, xpAmount) {
+  if (!genUnit || !genUnit.alive || !genUnit.isGeneral || xpAmount <= 0) return;
+  genUnit.xp = (genUnit.xp || 0) + Math.round(xpAmount);
+  while (genUnit.xp >= genUnit.nextXp) {
+    genUnit.xp -= genUnit.nextXp;
+    const res = applyGeneralLevelUp(genUnit, { isProtagonist: genUnit.isProtagonist });
+    syncBattleGeneralCombatStats(genUnit);
+    const gainsText = formatGainsText(res.gains);
+    const ev = {
+      generalId: genUnit.generalId,
+      name: genUnit.name,
+      isProtagonist: genUnit.isProtagonist,
+      level: res.level,
+      gains: res.gains,
+      gainsText,
+      aiAllocatedStat: res.aiAllocatedStat,
+      unspentStatPoints: genUnit.unspentStatPoints || 0,
+    };
+    genUnit.levelUpsInBattle.push(ev);
+    battle.levelUpEvents.push(ev);
+
+    addEffect(battle, {
+      type: 'ring',
+      x: genUnit.x,
+      y: genUnit.y - 14,
+      radius: 76,
+      color: '#ffe066',
+      life: 0.55,
+      maxLife: 0.55,
+    });
+    addPopup(
+      battle,
+      genUnit.x,
+      genUnit.y - 68,
+      `LV UP! Lv.${res.level} ${gainsText}`,
+      '#ffe875',
+      genUnit.isProtagonist ? 1.38 : 1.15
+    );
+    if (genUnit.isProtagonist) {
+      genUnit.shoutText = `Lv.${res.level}に成長！(${gainsText})`;
+      genUnit.shoutTimer = 2.6;
+      battle.soundEvents.push('levelup');
+    }
+  }
+}
+
+export function allocateProtagonistBattleStat(battle, statKey) {
+  if (!battle || !battle.protagonistUid) return { ok: false, error: '主人公ユニットが見つかりません。' };
+  const protag = battle.units.find((u) => u.uid === battle.protagonistUid);
+  if (!protag) return { ok: false, error: '主人公が見つかりません。' };
+  const res = applyManualStatAllocation(protag, statKey);
+  if (!res.ok) return res;
+  syncBattleGeneralCombatStats(protag);
+  addEffect(battle, {
+    type: 'ring',
+    x: protag.x,
+    y: protag.y - 14,
+    radius: 54,
+    color: STAT_META[statKey].color,
+    life: 0.35,
+    maxLife: 0.35,
+  });
+  addPopup(battle, protag.x, protag.y - 58, `${res.statName}+${res.gain}!`, STAT_META[statKey].color, 1.28);
+  battle.soundEvents.push('levelup');
+  return res;
 }
 
 function dealDamage(battle, attacker, target, mult = 1.0, forceKnockback = 0) {
@@ -309,6 +410,21 @@ function dealDamage(battle, attacker, target, mult = 1.0, forceKnockback = 0) {
     if (target.isGeneral) {
       triggerShake(battle, 7, 0.28);
       addPopup(battle, target.x, target.y - 54, `${target.name} 撃破!`, '#ffd24d', 1.35);
+    }
+    // MOBA-style in-battle XP: killer's general gets full kill XP, nearby allied generals get assist XP
+    const killerGen = attacker.isGeneral
+      ? attacker
+      : battle.units.find((u) => u.uid === attacker.leaderUid && u.alive);
+    const killXp = target.isGeneral ? TUNING.growth.xpPerGeneralKill : TUNING.growth.xpPerKill;
+    if (killerGen && killerGen.alive) {
+      grantBattleXpToGeneral(battle, killerGen, killXp);
+    }
+    for (const allyGen of battle.units) {
+      if (!allyGen.alive || !allyGen.isGeneral || allyGen.side !== attacker.side) continue;
+      if (killerGen && allyGen.uid === killerGen.uid) continue;
+      if (dist(allyGen.x, allyGen.y, target.x, target.y) <= TUNING.growth.assistXpRadius) {
+        grantBattleXpToGeneral(battle, allyGen, TUNING.growth.xpPerAssist);
+      }
     }
   }
   return dmg;
@@ -836,6 +952,18 @@ function finalizeBattleOutcome(battle, allyCount, enemyCount, forcedReason = nul
       rec.kills += u.kills;
       rec.defected = u.defected;
       rec.finalSide = u.side;
+      rec.level = u.level;
+      rec.xp = u.xp;
+      rec.nextXp = u.nextXp;
+      rec.unspentStatPoints = u.unspentStatPoints || 0;
+      rec.stats = {
+        might: u.might,
+        leadership: u.leadership,
+        intelligence: u.intelligence,
+        charm: u.charm,
+        vitality: u.vitality,
+      };
+      rec.levelUpsInBattle = [...(u.levelUpsInBattle || [])];
     } else {
       rec.initialSoldiers += 1;
       if (u.alive) rec.survivingSoldiers += 1;

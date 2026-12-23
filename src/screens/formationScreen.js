@@ -6,7 +6,7 @@
 import { TUNING } from '../config/tuning.js';
 import { TROOP_TYPES } from '../data/worldData.js';
 import { getSquadCostCap, getSquadCurrentCost, getProtagonistRankInfo } from '../core/state.js';
-import { formatGrowthSummary } from '../core/stats.js';
+import { formatGrowthSummary, applyManualStatAllocation, STAT_KEYS, STAT_META } from '../core/stats.js';
 import {
   getEditableSquadIds,
   canEditGeneralInSquad,
@@ -124,6 +124,17 @@ export function mountFormationScreen(root, app) {
                             .join('')}
                         </div>
                         <div class="muted" style="font-size:11px;">性格: ${g.personality} / 戦闘値 HP:${g.maxHp} 攻:${g.atk} 防:${g.def}</div>
+                        ${
+                          g.isProtagonist && (g.unspentStatPoints || 0) > 0
+                            ? `<div class="alloc-inline-box" data-formation-alloc="${gid}">
+                                <span class="badge badge-gold">未割り振り ${g.unspentStatPoints}pt</span>
+                                ${STAT_KEYS.map(
+                                  (k) =>
+                                    `<button type="button" class="btn btn-sm btn-gold" data-form-alloc="${k}">${STAT_META[k].short}+1</button>`
+                                ).join('')}
+                              </div>`
+                            : ''
+                        }
                       </div>
                       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                         <select class="ui-select" data-troop-select="${gid}" ${editable ? '' : 'disabled'}>
@@ -255,6 +266,19 @@ export function mountFormationScreen(root, app) {
         feedbackIsErr = !res.ok;
         feedbackMsg = res.ok ? `武将を編入しました（コスト ${res.cost} / ${res.cap}）` : res.error;
         if (res.ok) { app.sfx.click(); app.autoSave(); }
+        render();
+      });
+    });
+
+    root.querySelectorAll('[data-form-alloc]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const protag = state.generals[state.protagonist.generalId];
+        const res = applyManualStatAllocation(protag, btn.dataset.formAlloc);
+        feedbackIsErr = !res.ok;
+        feedbackMsg = res.ok
+          ? `${protag.name} の ${res.statName} を +${res.gain} 伸ばしました（現在 ${res.newValue}）`
+          : res.error;
+        if (res.ok) { app.sfx.levelup(); app.autoSave(); }
         render();
       });
     });

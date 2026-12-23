@@ -82,3 +82,141 @@ export function syncGeneralDerivedStats(general, { keepHpRatio = false, fullHeal
   }
   return general;
 }
+
+/**
+ * Fire Emblem-style growth rate roll for each of the 5 core stats.
+ * Guarantees at least 1 stat gain per level-up (falls back to highest growth rate stat).
+ */
+export function rollLevelUpGains(general, rng = Math.random) {
+  const gr = general.growthRates || {};
+  const step = TUNING.growth.feRollStatGain || 1;
+  const gains = { might: 0, leadership: 0, intelligence: 0, charm: 0, vitality: 0 };
+  let total = 0;
+
+  for (const k of STAT_KEYS) {
+    const rate = Math.max(0, Math.min(100, Number(gr[k] ?? 50)));
+    if (rng() * 100 < rate) {
+      gains[k] += step;
+      total += step;
+    }
+  }
+
+  if (total === 0) {
+    // Never allow a completely blank level-up; boost highest growth-rate stat
+    let bestKey = STAT_KEYS[0];
+    let bestRate = -1;
+    for (const k of STAT_KEYS) {
+      const r = Number(gr[k] ?? 50);
+      if (r > bestRate) {
+        bestRate = r;
+        bestKey = k;
+      }
+    }
+    gains[bestKey] += step;
+  }
+
+  return gains;
+}
+
+/**
+ * Picks an AI general's +1 bonus stat point based on its growth tendencies.
+ */
+export function pickAiStatAllocation(general, rng = Math.random) {
+  const gr = general.growthRates || {};
+  const ranked = [...STAT_KEYS].sort((a, b) => (gr[b] ?? 50) - (gr[a] ?? 50));
+  // 70% highest growth stat, 30% second-highest growth stat for natural variety
+  return rng() < 0.7 ? ranked[0] : ranked[1];
+}
+
+/**
+ * Performs a single level-up on any general-like object (state general OR live battle general unit).
+ */
+export function applyGeneralLevelUp(target, { isProtagonist = false, rng = Math.random } = {}) {
+  const maxVal = TUNING.stats.maxStatValue || 150;
+  const prevMaxHp = target.maxHp || 1;
+
+  target.level = (target.level || 1) + 1;
+  target.nextXp = Math.round((target.nextXp || TUNING.growth.xpBaseToLevel) * TUNING.growth.xpLevelScale);
+
+  const gains = rollLevelUpGains(target, rng);
+  for (const k of STAT_KEYS) {
+    if (gains[k] > 0) {
+      target[k] = Math.min(maxVal, (target[k] || 30) + gains[k]);
+    }
+  }
+
+  let aiAllocatedStat = null;
+  if (isProtagonist) {
+    target.unspentStatPoints = (target.unspentStatPoints || 0) + 1;
+  } else {
+    aiAllocatedStat = pickAiStatAllocation(target, rng);
+    const bonus = TUNING.growth.manualStatPointGain || 1;
+    target[aiAllocatedStat] = Math.min(maxVal, (target[aiAllocatedStat] || 30) + bonus);
+    gains[aiAllocatedStat] += bonus;
+  }
+
+  const derived = computeGeneralDerivedStats(target);
+  const maxHpDelta = Math.max(0, derived.maxHp - prevMaxHp);
+  target.maxHp = derived.maxHp;
+  target.atk = derived.atk;
+  target.def = derived.def;
+  target.magicAtk = derived.magicAtk;
+
+  if (target.hp > 0) {
+    const heal = maxHpDelta + Math.round(derived.maxHp * (TUNING.growth.levelUpHealRatio || 0.16));
+    target.hp = Math.min(derived.maxHp, target.hp + heal);
+  }
+
+  return {
+    level: target.level,
+    gains,
+    aiAllocatedStat,
+    unspentStatPoints: target.unspentStatPoints || 0,
+    maxHpDelta,
+  };
+}
+
+/**
+ * Spends 1 unspent stat allocation point on the chosen core stat.
+ */
+export function applyManualStatAllocation(target, statKey) {
+  if (!target || !STAT_KEYS.includes(statKey)) {
+    return { ok: false, error: '不正な能力項目です。' };
+  }
+  if ((target.unspentStatPoints || 0) <= 0) {
+    return { ok: false, error: '未割り振りポイントがありません。' };
+  }
+  const maxVal = TUNING.stats.maxStatValue || 150;
+  const gain = TUNING.growth.manualStatPointGain || 1;
+  const prevMaxHp = target.maxHp || 1;
+
+  target[statKey] = Math.min(maxVal, (target[statKey] || 30) + gain);
+  target.unspentStatPoints -= 1;
+
+  const derived = computeGeneralDerivedStats(target);
+  const maxHpDelta = Math.max(0, derived.maxHp - prevMaxHp);
+  target.maxHp = derived.maxHp;
+  target.atk = derived.atk;
+  target.def = derived.def;
+  target.magicAtk = derived.magicAtk;
+
+  if (target.hp > 0 && maxHpDelta > 0) {
+    target.hp = Math.min(derived.maxHp, target.hp + maxHpDelta);
+  }
+
+  return {
+    ok: true,
+    statKey,
+    statName: STAT_META[statKey].name,
+    gain,
+    newValue: target[statKey],
+    remainingPoints: target.unspentStatPoints,
+    maxHpDelta,
+  };
+}
+
+export function formatGainsText(gains) {
+  return STAT_KEYS.filter((k) => (gains?.[k] || 0) > 0)
+    .map((k) => `${STAT_META[k].short}+${gains[k]}`)
+    .join(' ');
+}

@@ -6,6 +6,7 @@
 
 import { TUNING } from '../config/tuning.js';
 import { pushLog, getSquadAliveCount } from '../core/state.js';
+import { applyGeneralLevelUp, syncGeneralDerivedStats, formatGainsText } from '../core/stats.js';
 import { applyFieldKnockback } from './fieldSim.js';
 
 export function grantGeneralXp(state, general, xpAmount) {
@@ -14,17 +15,11 @@ export function grantGeneralXp(state, general, xpAmount) {
   general.xp += Math.max(0, Math.round(xpAmount));
   while (general.xp >= general.nextXp) {
     general.xp -= general.nextXp;
-    general.level += 1;
-    general.nextXp = Math.round(general.nextXp * TUNING.growth.xpLevelScale);
-    const g = TUNING.growth.levelUpStatGain;
-    general.maxHp += g.hp;
-    general.hp = general.maxHp;
-    general.atk += g.atk;
-    general.def += g.def;
-    general.leadership += g.leadership;
-    general.charm += g.charm;
-    levelUps.push(general.level);
-    pushLog(state, `【成長】${general.name} が Lv.${general.level} に成長！（指揮下の兵も強化）`, 'good');
+    const res = applyGeneralLevelUp(general, { isProtagonist: Boolean(general.isProtagonist) });
+    levelUps.push(res);
+    const gainsText = formatGainsText(res.gains);
+    const extraNote = general.isProtagonist ? '（割り振り+1pt獲得）' : '';
+    pushLog(state, `【成長】${general.name} が Lv.${res.level} に成長！(${gainsText})${extraNote}`, 'good');
   }
   return levelUps;
 }
@@ -69,13 +64,35 @@ export function applyBattleResultToState(state, battle) {
     if (isAllyGen) report.casualtiesAlly += lostSoldiers;
     else report.casualtiesEnemy += lostSoldiers;
 
-    // XP & Growth
+    // Persist in-battle level-ups, 5-stat growths, and remaining XP back to world state
+    if (typeof rec.level === 'number') {
+      gen.level = rec.level;
+      gen.xp = rec.xp ?? gen.xp;
+      gen.nextXp = rec.nextXp ?? gen.nextXp;
+      gen.unspentStatPoints = rec.unspentStatPoints ?? gen.unspentStatPoints ?? 0;
+      if (rec.stats) {
+        gen.might = rec.stats.might;
+        gen.leadership = rec.stats.leadership;
+        gen.intelligence = rec.stats.intelligence;
+        gen.charm = rec.stats.charm;
+        gen.vitality = rec.stats.vitality;
+      }
+      syncGeneralDerivedStats(gen, { keepHpRatio: false });
+      for (const lvEv of rec.levelUpsInBattle || []) {
+        pushLog(
+          state,
+          `【合戦中成長】${gen.name} が Lv.${lvEv.level} へ到達！（${lvEv.gainsText}）`,
+          'good'
+        );
+      }
+    }
+
+    // Post-battle participation & victory bonus XP (kill/assist XP was already granted live!)
     const won = (isAllyGen && outcome.winner === 'ally') || (!isAllyGen && outcome.winner === 'enemy');
-    const xpGain =
+    const postXpGain =
       TUNING.growth.xpPerBattleParticipation +
-      rec.kills * TUNING.growth.xpPerKill +
       (won ? TUNING.growth.xpPerWinBonus : 0);
-    grantGeneralXp(state, gen, xpGain);
+    grantGeneralXp(state, gen, postXpGain);
 
     // Mid-battle defection persistence
     if (rec.defected && allySquad && enemySquad) {
