@@ -1,0 +1,246 @@
+// ============================================================================
+// Rough Stone - Domestic Affairs & Economy Logic (Pure Logic)
+// Strict separation of Personal Gold/Items vs Faction Treasury.
+// Handles periodic base income, troop replenishment, item purchase/distribution,
+// and wandering general recruitment with rank/king scope rules.
+// ============================================================================
+
+import { TUNING } from '../config/tuning.js';
+import { TROOP_TYPES, ITEMS } from '../data/worldData.js';
+import { getProtagonistRankInfo, pushLog } from '../core/state.js';
+
+export function getFactionIncomePerCycle(state, factionId) {
+  let sum = 0;
+  for (const b of Object.values(state.bases)) {
+    if (b.owner === factionId) sum += b.income;
+  }
+  return sum;
+}
+
+export function processPeriodicIncome(state) {
+  if (state.day % TUNING.field.incomeIntervalDays !== 0) return false;
+
+  for (const fac of Object.values(state.factions)) {
+    const income = getFactionIncomePerCycle(state, fac.id);
+    if (income > 0) {
+      fac.treasury += income;
+    }
+  }
+
+  const rankIdx = Math.max(0, Math.min(3, state.protagonist.rank));
+  const salary = TUNING.domestic.personalSalaryByRank[rankIdx] || 35;
+  state.protagonist.personalGold += salary;
+
+  const myIncome = getFactionIncomePerCycle(state, state.playerFactionId);
+  pushLog(
+    state,
+    `【定期収入】勢力収入 +${myIncome}G ／ 主人公俸禄(個人) +${salary}G`,
+    'good'
+  );
+  return true;
+}
+
+export function isAtAlliedBase(state) {
+  if (state.mode === 'king') {
+    return Object.values(state.bases).some((b) => b.owner === state.playerFactionId);
+  }
+  const sq = state.squads[state.selectedSquadId];
+  if (!sq || !sq.stationedBaseId) return false;
+  const base = state.bases[sq.stationedBaseId];
+  return Boolean(base && base.owner === state.playerFactionId);
+}
+
+export function getReplenishableGenerals(state) {
+  const rank = getProtagonistRankInfo(state);
+  if (state.mode === 'king' || rank.canManageFaction) {
+    return Object.values(state.generals).filter(
+      (g) => g.factionId === state.playerFactionId && g.status === 'alive'
+    );
+  }
+  const protag = state.generals[state.protagonist.generalId];
+  if (!protag || !protag.squadId) return [];
+  const sq = state.squads[protag.squadId];
+  if (!sq) return [protag];
+  const allowedIds = sq.generalIds.slice(0, rank.maxControllableGenerals);
+  if (!allowedIds.includes(protag.id)) allowedIds.unshift(protag.id);
+  return allowedIds
+    .map((id) => state.generals[id])
+    .filter((g) => g && g.status === 'alive');
+}
+
+export function getDistributionTargets(state) {
+  const rank = getProtagonistRankInfo(state);
+  if (!rank.canDistributeToSquad) return [];
+  if (state.mode === 'king' || rank.canManageFaction) {
+    return Object.values(state.generals).filter(
+      (g) => g.factionId === state.playerFactionId && !g.isProtagonist && g.status !== 'dead'
+    );
+  }
+  const protag = state.generals[state.protagonist.generalId];
+  const sq = protag?.squadId ? state.squads[protag.squadId] : null;
+  if (!sq) return [];
+  return sq.generalIds
+    .filter((id) => id !== protag.id)
+    .map((id) => state.generals[id])
+    .filter((g) => g && g.status !== 'dead');
+}
+
+export function getReplenishCost(general) {
+  const tr = TROOP_TYPES[general.troopType] || TROOP_TYPES.spear;
+  const missing = Math.max(0, tr.maxCount - general.soldiers);
+  if (missing <= 0) return { missing: 0, totalCost: 0, unitCost: 0 };
+  const unitCost = tr.isDragon
+    ? TUNING.domestic.replenishCostPerDragon
+    : TUNING.domestic.replenishCostPerSoldier;
+  return { missing, unitCost, totalCost: missing * unitCost };
+}
+
+export function tryReplenishGeneral(state, generalId) {
+  if (!isAtAlliedBase(state)) {
+    return { ok: false, error: '兵の補充は味方拠点に滞在中のみ実行できます。' };
+  }
+  const allowed = getReplenishableGenerals(state);
+  const gen = allowed.find((g) => g.id === generalId);
+  if (!gen) return { ok: false, error: '現在の階級ではこの武将の兵を補充できません。' };
+
+  const { missing, totalCost } = getReplenishCost(gen);
+  if (missing <= 0) return { ok: false, error: `${gen.name} の兵はすでに満員です。` };
+
+  const useFactionFund = state.mode === 'king';
+  const wallet = useFactionFund ? state.factions[state.playerFactionId].treasury : state.protagonist.personalGold;
+
+  if (wallet < totalCost) {
+    return {
+      ok: false,
+      error: `${useFactionFund ? '勢力資金' : '個人金'}が不足しています（必要 ${totalCost}G / 所持 ${wallet}G）`,
+    };
+  }
+
+  if (useFactionFund) {
+    state.factions[state.playerFactionId].treasury -= totalCost;
+  } else {
+    state.protagonist.personalGold -= totalCost;
+  }
+
+  const tr = TROOP_TYPES[gen.troopType] || TROOP_TYPES.spear;
+  gen.soldiers = tr.maxCount;
+  pushLog(
+    state,
+    `【補充】${gen.name} の${tr.name}を満員(${tr.maxCount}体)まで補充（${useFactionFund ? '勢力' : '個人'} -${totalCost}G）`,
+    'good'
+  );
+  return { ok: true, spent: totalCost, source: useFactionFund ? 'faction' : 'personal' };
+}
+
+export function tryBuyItem(state, itemId) {
+  const item = ITEMS[itemId];
+  if (!item) return { ok: false, error: '不明な所持品です。' };
+  const useFactionFund = state.mode === 'king';
+  const wallet = useFactionFund ? state.factions[state.playerFactionId].treasury : state.protagonist.personalGold;
+  if (wallet < item.price) {
+    return { ok: false, error: `${useFactionFund ? '勢力資金' : '個人金'}が不足しています（必要 ${item.price}G）` };
+  }
+  if (useFactionFund) {
+    state.factions[state.playerFactionId].treasury -= item.price;
+  } else {
+    state.protagonist.personalGold -= item.price;
+  }
+  state.protagonist.personalItems[itemId] = (state.protagonist.personalItems[itemId] || 0) + 1;
+  return { ok: true, item };
+}
+
+export function tryUseMedicineOnSelf(state) {
+  const protag = state.generals[state.protagonist.generalId];
+  if (!protag) return { ok: false, error: '主人公が見つかりません。' };
+  if ((state.protagonist.personalItems.medicine || 0) <= 0) {
+    return { ok: false, error: '傷薬を所持していません。' };
+  }
+  if (protag.status === 'alive' && protag.hp >= protag.maxHp) {
+    return { ok: false, error: '主人公はすでに全快しています。' };
+  }
+  state.protagonist.personalItems.medicine -= 1;
+  if (protag.status === 'injured') {
+    protag.status = 'alive';
+    protag.injuryDays = 0;
+  }
+  protag.hp = protag.maxHp;
+  pushLog(state, '【所持品】主人公が傷薬を使用し全快した。', 'good');
+  return { ok: true };
+}
+
+export function tryDistributeItem(state, targetGeneralId, itemId) {
+  const targets = getDistributionTargets(state);
+  const target = targets.find((g) => g.id === targetGeneralId);
+  if (!target) {
+    return { ok: false, error: '現在の階級ではこの武将へ配布できません（小隊長以上で部下へ配布可）。' };
+  }
+  const item = ITEMS[itemId];
+  if (!item || (state.protagonist.personalItems[itemId] || 0) <= 0) {
+    return { ok: false, error: `${item ? item.name : '所持品'}の在庫がありません。` };
+  }
+  state.protagonist.personalItems[itemId] -= 1;
+  const gain = item.loyaltyBonus || TUNING.domestic.giftLoyaltyGain;
+  target.loyalty = Math.min(100, target.loyalty + gain);
+  if (itemId === 'medicine' && target.status === 'injured') {
+    target.status = 'alive';
+    target.injuryDays = 0;
+    target.hp = target.maxHp;
+  }
+  pushLog(state, `【配布】${target.name} へ「${item.name}」を配布（忠誠 +${gain} → ${target.loyalty}）`, 'good');
+  return { ok: true, gain, newLoyalty: target.loyalty };
+}
+
+export function tryDistributeGold(state, targetGeneralId) {
+  const targets = getDistributionTargets(state);
+  const target = targets.find((g) => g.id === targetGeneralId);
+  if (!target) {
+    return { ok: false, error: '現在の階級ではこの武将へ金貨を配れません。' };
+  }
+  const amount = TUNING.domestic.goldGiftAmount;
+  const useFactionFund = state.mode === 'king';
+  const wallet = useFactionFund ? state.factions[state.playerFactionId].treasury : state.protagonist.personalGold;
+  if (wallet < amount) {
+    return { ok: false, error: `${useFactionFund ? '勢力資金' : '個人金'}が不足しています（必要 ${amount}G）` };
+  }
+  if (useFactionFund) state.factions[state.playerFactionId].treasury -= amount;
+  else state.protagonist.personalGold -= amount;
+
+  const gain = TUNING.domestic.goldGiftLoyaltyGain;
+  target.loyalty = Math.min(100, target.loyalty + gain);
+  pushLog(
+    state,
+    `【恩賞】${target.name} へ ${amount}G を支給（忠誠 +${gain} → ${target.loyalty}）`,
+    'good'
+  );
+  return { ok: true, gain, newLoyalty: target.loyalty };
+}
+
+export function canRecruitWanderer(state) {
+  if (state.mode === 'king') return true;
+  return state.protagonist.rank >= 2; // 部隊長以上で在野武将を登用可能
+}
+
+export function tryRecruitGeneral(state, generalId) {
+  if (!canRecruitWanderer(state)) {
+    return { ok: false, error: '在野武将の登用は部隊長以上、または君主モードで実行できます。' };
+  }
+  const gen = state.generals[generalId];
+  if (!gen || gen.factionId !== null) {
+    return { ok: false, error: '対象の在野武将が見つかりません。' };
+  }
+  const cost = TUNING.domestic.recruitBaseCost;
+  const useFactionFund = state.mode === 'king';
+  const wallet = useFactionFund ? state.factions[state.playerFactionId].treasury : state.protagonist.personalGold;
+  if (wallet < cost) {
+    return { ok: false, error: `${useFactionFund ? '勢力資金' : '個人金'}が不足しています（必要 ${cost}G）` };
+  }
+
+  if (useFactionFund) state.factions[state.playerFactionId].treasury -= cost;
+  else state.protagonist.personalGold -= cost;
+
+  gen.factionId = state.playerFactionId;
+  gen.loyalty = 70;
+  gen.status = 'alive';
+  pushLog(state, `【登用】在野武将 ${gen.name} を${state.factions[state.playerFactionId].name}へ登用！（編成画面から編入可能）`, 'good');
+  return { ok: true, general: gen };
+}
