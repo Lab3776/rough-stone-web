@@ -6,6 +6,7 @@
 import { TUNING } from '../config/tuning.js';
 import { TROOP_TYPES } from '../data/worldData.js';
 import { getSquadCostCap, getSquadCurrentCost, getProtagonistRankInfo } from '../core/state.js';
+import { formatGrowthSummary } from '../core/stats.js';
 import {
   getEditableSquadIds,
   canEditGeneralInSquad,
@@ -105,10 +106,24 @@ export function mountFormationScreen(root, app) {
                           ${matched ? '<span class="badge badge-green">得意一致!</span>' : `<span class="badge">得意:${pref.name}</span>`}
                           ${statusLabel}
                         </div>
-                        <div class="muted">
-                          兵: ${g.soldiers}/${tr.maxCount} | 統率${g.leadership} 魅力${g.charm} 智${g.intelligence} 好戦${g.aggression} | 忠誠${g.loyalty}
+                        <div class="stat-five-row" data-stats-5="${gid}">
+                          <span class="stat-tag stat-might">武<strong>${g.might}</strong></span>
+                          <span class="stat-tag stat-lead">統<strong>${g.leadership}</strong></span>
+                          <span class="stat-tag stat-int">知<strong>${g.intelligence}</strong></span>
+                          <span class="stat-tag stat-charm">魅<strong>${g.charm}</strong></span>
+                          <span class="stat-tag stat-vit">体<strong>${g.vitality}</strong></span>
+                          <span class="muted" style="font-size:11px;">兵${g.soldiers}/${tr.maxCount} | 好戦${g.aggression} 忠誠${g.loyalty}</span>
                         </div>
-                        <div class="muted" style="font-size:11px;">性格: ${g.personality}</div>
+                        <div class="growth-row" data-growth-rates="${gid}" title="レベルアップ時の能力成長率（FE式）">
+                          <span class="muted" style="font-size:11px;">成長傾向:</span>
+                          ${formatGrowthSummary(g.growthRates)
+                            .map(
+                              (gr) =>
+                                `<span class="growth-pill" style="color:${gr.color};" title="${gr.name}成長率 ${gr.rate}%">${gr.short}:${gr.grade}<small>(${gr.rate}%)</small></span>`
+                            )
+                            .join('')}
+                        </div>
+                        <div class="muted" style="font-size:11px;">性格: ${g.personality} / 戦闘値 HP:${g.maxHp} 攻:${g.atk} 防:${g.def}</div>
                       </div>
                       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                         <select class="ui-select" data-troop-select="${gid}" ${editable ? '' : 'disabled'}>
@@ -154,7 +169,10 @@ export function mountFormationScreen(root, app) {
                           <canvas width="42" height="52" data-portrait="${g.spriteKey}"></canvas>
                           <div class="general-meta">
                             <strong>${g.name} <span class="badge">Lv.${g.level}</span></strong>
-                            <div class="muted">${tr.name} (コスト${tr.cost}) / 兵${g.soldiers}/${tr.maxCount} / 統率${g.leadership}</div>
+                            <div class="muted">${tr.name} (コスト${tr.cost}) / 兵${g.soldiers}/${tr.maxCount} / 武${g.might} 統${g.leadership} 知${g.intelligence} 魅${g.charm} 体${g.vitality}</div>
+                            <div class="growth-row">${formatGrowthSummary(g.growthRates)
+                              .map((gr) => `<span class="growth-pill" style="color:${gr.color};">${gr.short}:${gr.grade}</span>`)
+                              .join('')}</div>
                           </div>
                           <button type="button" class="btn btn-sm btn-primary" data-add-gen="${g.id}" ${canRoster ? '' : 'disabled'}>
                             部隊へ編入

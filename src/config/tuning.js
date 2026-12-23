@@ -7,8 +7,26 @@ export const TUNING = {
   meta: {
     title: 'Rough Stone',
     saveKey: 'rough_stone_save_v1',
-    saveVersion: 1,
+    saveVersion: 2,
     maxEventLog: 80,
+  },
+
+  // --------------------------------------------------------------------------
+  // 5-Stat Derived Combat Formulas (武力・統率・知力・魅力・体力)
+  // --------------------------------------------------------------------------
+  stats: {
+    baseHp: 115,
+    hpPerVitality: 3.6,
+    hpPerMight: 0.45,
+    baseAtk: 6,
+    atkPerMight: 0.46,
+    atkPerInt: 0.08,
+    baseDef: 4,
+    defPerVitality: 0.2,
+    defPerLeadership: 0.14,
+    magicAtkPerInt: 0.48,
+    magicAtkPerCharm: 0.12,
+    maxStatValue: 150,
   },
 
   // --------------------------------------------------------------------------

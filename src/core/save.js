@@ -4,6 +4,51 @@
 // ============================================================================
 
 import { TUNING } from '../config/tuning.js';
+import { GENERALS_TEMPLATE } from '../data/worldData.js';
+import { syncGeneralDerivedStats } from './stats.js';
+
+const TEMPLATE_BY_ID = Object.fromEntries(GENERALS_TEMPLATE.map((g) => [g.id, g]));
+
+export function migrateSaveState(st, fromVersion) {
+  let migrated = false;
+  if (fromVersion < 2) {
+    migrated = true;
+    for (const [gid, g] of Object.entries(st.generals || {})) {
+      const tmpl = TEMPLATE_BY_ID[gid];
+      // Migrate v1 (hp/atk/def) -> v2 (5 core stats: might/leadership/intelligence/charm/vitality + growthRates)
+      const lvlDiff = Math.max(0, (g.level || 1) - (tmpl?.level || 1));
+      if (typeof g.might !== 'number') {
+        g.might = tmpl ? tmpl.might + lvlDiff * 2 : Math.max(20, Math.round(((g.atk || 24) - 6) / 0.46));
+      }
+      if (typeof g.vitality !== 'number') {
+        g.vitality = tmpl ? tmpl.vitality + lvlDiff * 2 : Math.max(20, Math.round(((g.maxHp || g.hp || 240) - 115) / 3.6));
+      }
+      if (typeof g.leadership !== 'number') g.leadership = tmpl?.leadership ?? 50;
+      if (typeof g.intelligence !== 'number') g.intelligence = tmpl?.intelligence ?? 50;
+      if (typeof g.charm !== 'number') g.charm = tmpl?.charm ?? 50;
+      if (typeof g.aggression !== 'number') g.aggression = tmpl?.aggression ?? 50;
+      if (typeof g.loyalty !== 'number') g.loyalty = tmpl?.loyalty ?? 65;
+      if (!g.growthRates || typeof g.growthRates !== 'object') {
+        g.growthRates = tmpl
+          ? { ...tmpl.growthRates }
+          : { might: 50, leadership: 50, intelligence: 50, charm: 50, vitality: 50 };
+      }
+      if (typeof g.unspentStatPoints !== 'number') {
+        g.unspentStatPoints = 0;
+      }
+      syncGeneralDerivedStats(g, { keepHpRatio: true });
+    }
+    st.version = TUNING.meta.saveVersion;
+    if (Array.isArray(st.eventLog)) {
+      st.eventLog.unshift({
+        day: st.day || 1,
+        text: '【セーブ移行】v1データをv2形式（5能力＋成長率）へ自動移行しました。',
+        kind: 'info',
+      });
+    }
+  }
+  return { state: st, migrated };
+}
 
 export function checkStorageAvailability() {
   try {
@@ -71,7 +116,15 @@ export function parseSaveJson(jsonText) {
   if (!st || !st.factions || !st.bases || !st.generals || !st.squads || !st.protagonist) {
     return { ok: false, error: '必須のゲーム状態フィールドが不足しています。' };
   }
-  return { ok: true, version: parsed.version, savedAt: parsed.savedAt || '', state: st };
+  const { state: migratedState, migrated } = migrateSaveState(st, parsed.version);
+  return {
+    ok: true,
+    version: TUNING.meta.saveVersion,
+    fromVersion: parsed.version,
+    migrated,
+    savedAt: parsed.savedAt || '',
+    state: migratedState,
+  };
 }
 
 export function saveToLocalStorage(state) {

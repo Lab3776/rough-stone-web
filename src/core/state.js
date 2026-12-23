@@ -5,6 +5,7 @@
 
 import { TUNING } from '../config/tuning.js';
 import { FACTIONS, BASES, GENERALS_TEMPLATE, TROOP_TYPES, RANKS } from '../data/worldData.js';
+import { syncGeneralDerivedStats } from './stats.js';
 
 export function cloneData(obj) {
   return JSON.parse(JSON.stringify(obj));
@@ -35,17 +36,20 @@ export function createInitialState(mode = 'protagonist') {
 
   const generals = {};
   for (const g of GENERALS_TEMPLATE) {
-    generals[g.id] = {
-      ...cloneData(g),
-      maxHp: g.hp,
-      xp: 0,
-      nextXp: TUNING.growth.xpBaseToLevel,
-      status: 'alive', // 'alive' | 'injured' | 'captured' | 'dead'
-      injuryDays: 0,
-      capturedBy: null,
-      squadId: null,
-      kills: 0,
-    };
+    generals[g.id] = syncGeneralDerivedStats(
+      {
+        ...cloneData(g),
+        xp: 0,
+        nextXp: TUNING.growth.xpBaseToLevel,
+        unspentStatPoints: 0,
+        status: 'alive', // 'alive' | 'injured' | 'captured' | 'dead'
+        injuryDays: 0,
+        capturedBy: null,
+        squadId: null,
+        kills: 0,
+      },
+      { fullHeal: true }
+    );
   }
 
   // Build initial squads (2 per faction, with protagonist in Azure's Vanguard squad)

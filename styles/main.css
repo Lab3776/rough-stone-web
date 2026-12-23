@@ -798,6 +798,55 @@ html, body {
   color: #ffb2ba;
 }
 
+.stat-five-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.stat-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  background: rgba(25, 36, 58, 0.9);
+  border: 1px solid rgba(76, 110, 168, 0.45);
+  color: #c8d9f2;
+}
+
+.stat-tag strong { color: #ffffff; }
+.stat-might strong { color: #ff9c7d; }
+.stat-lead strong { color: #7cc9ff; }
+.stat-int strong { color: #d4b2ff; }
+.stat-charm strong { color: #ffe285; }
+.stat-vit strong { color: #7ef3b0; }
+
+.growth-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.growth-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(12, 18, 30, 0.78);
+  border: 1px solid rgba(56, 77, 116, 0.5);
+}
+
+.growth-pill small {
+  font-weight: 500;
+  opacity: 0.78;
+}
+
 .badge-green {
   background: rgba(46, 213, 115, 0.2);
   border-color: rgba(46, 213, 115, 0.55);

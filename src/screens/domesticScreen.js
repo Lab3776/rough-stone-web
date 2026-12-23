@@ -7,6 +7,7 @@
 import { TUNING } from '../config/tuning.js';
 import { TROOP_TYPES, ITEMS } from '../data/worldData.js';
 import { getProtagonistRankInfo } from '../core/state.js';
+import { formatGrowthSummary } from '../core/stats.js';
 import {
   getFactionIncomePerCycle,
   isAtAlliedBase,
@@ -80,8 +81,21 @@ export function mountDomesticScreen(root, app) {
                     <div class="general-row" data-rep-row="${g.id}">
                       <canvas width="40" height="50" data-portrait="${g.spriteKey}"></canvas>
                       <div class="general-meta">
-                        <strong>${g.name} <span class="badge">${tr.name} ${g.soldiers}/${tr.maxCount}</span></strong>
-                        <div class="muted">${missing > 0 ? `不足 ${missing}体 / 補充費用 ${totalCost}G` : '満員（補充不要）'}</div>
+                        <strong>${g.name} <span class="badge">Lv.${g.level}</span> <span class="badge">${tr.name} ${g.soldiers}/${tr.maxCount}</span></strong>
+                        <div class="stat-five-row" data-dom-stats="${g.id}">
+                          <span class="stat-tag stat-might">武<strong>${g.might}</strong></span>
+                          <span class="stat-tag stat-lead">統<strong>${g.leadership}</strong></span>
+                          <span class="stat-tag stat-int">知<strong>${g.intelligence}</strong></span>
+                          <span class="stat-tag stat-charm">魅<strong>${g.charm}</strong></span>
+                          <span class="stat-tag stat-vit">体<strong>${g.vitality}</strong></span>
+                        </div>
+                        <div class="growth-row" data-dom-growth="${g.id}">
+                          <span class="muted" style="font-size:10.5px;">成長:</span>
+                          ${formatGrowthSummary(g.growthRates)
+                            .map((gr) => `<span class="growth-pill" style="color:${gr.color};">${gr.short}:${gr.grade}<small>(${gr.rate}%)</small></span>`)
+                            .join('')}
+                        </div>
+                        <div class="muted">${missing > 0 ? `不足 ${missing}体 / 補充費用 ${totalCost}G` : '満員（補充不要）'} / 好戦${g.aggression} 忠誠${g.loyalty}</div>
                       </div>
                       <button type="button" class="btn btn-sm btn-primary" data-replenish="${g.id}" ${!atBase || missing <= 0 ? 'disabled' : ''}>
                         補充 (${totalCost}G)
@@ -173,7 +187,13 @@ export function mountDomesticScreen(root, app) {
                             <canvas width="40" height="50" data-portrait="${g.spriteKey}"></canvas>
                             <div class="general-meta">
                               <strong>${g.name} <span class="badge">Lv.${g.level}</span></strong>
-                              <div class="muted">${g.title} / ${tr.name}(${g.soldiers}体) / 統率${g.leadership} 智${g.intelligence}</div>
+                              <div class="muted">${g.title} / ${tr.name}(${g.soldiers}体) / 武${g.might} 統${g.leadership} 知${g.intelligence} 魅${g.charm} 体${g.vitality}</div>
+                              <div class="growth-row">
+                                <span class="muted" style="font-size:10.5px;">成長:</span>
+                                ${formatGrowthSummary(g.growthRates)
+                                  .map((gr) => `<span class="growth-pill" style="color:${gr.color};">${gr.short}:${gr.grade}</span>`)
+                                  .join('')}
+                              </div>
                             </div>
                             <button type="button" class="btn btn-sm btn-gold" data-recruit="${g.id}" ${canRecruit ? '' : 'disabled'}>
                               登用 (${TUNING.domestic.recruitBaseCost}G)
