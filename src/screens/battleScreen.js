@@ -89,20 +89,20 @@ export function mountBattleScreen(root, app) {
           </div>
         </div>
 
-        <!-- Mobile Legends Style Right Normal Attack + 3 Skills (No Shop) -->
+        <!-- Mobile Legends Style Right Normal Attack + 3 Skills (Fighter/Tank, No Shop) -->
         <div class="battle-moba-right">
           <button type="button" class="moba-btn moba-attack" id="btn-moba-attack">攻撃</button>
           <button type="button" class="moba-btn moba-skill-1" id="btn-skill-cleave">
-            <span>薙</span>
-            <span class="moba-cd-text" id="cd-cleave">薙ぎ</span>
+            <span>斬</span>
+            <span class="moba-cd-text" id="cd-cleave">烈風</span>
           </button>
           <button type="button" class="moba-btn moba-skill-2" id="btn-skill-dash">
             <span>突</span>
-            <span class="moba-cd-text" id="cd-dash">突貫</span>
+            <span class="moba-cd-text" id="cd-dash">盾突</span>
           </button>
           <button type="button" class="moba-btn moba-skill-3" id="btn-skill-rally">
-            <span>鼓</span>
-            <span class="moba-cd-text" id="cd-rally">鼓舞</span>
+            <span>必</span>
+            <span class="moba-cd-text" id="cd-rally">必殺</span>
           </button>
         </div>
 
@@ -413,9 +413,9 @@ export function mountBattleScreen(root, app) {
         labelEl.textContent = defaultText;
       }
     };
-    updateSkillBtn(btnCleave, cdCleave, battle.skillCooldowns.cleave, '薙ぎ');
-    updateSkillBtn(btnDash, cdDash, battle.skillCooldowns.dash, '突貫');
-    updateSkillBtn(btnRally, cdRally, battle.skillCooldowns.rally, '鼓舞');
+    updateSkillBtn(btnCleave, cdCleave, battle.skillCooldowns.cleave, '烈風');
+    updateSkillBtn(btnDash, cdDash, battle.skillCooldowns.dash, '盾突');
+    updateSkillBtn(btnRally, cdRally, battle.skillCooldowns.rally, '必殺');
 
     // Show result modal on completion
     if (battle.finished && !resultShown) {

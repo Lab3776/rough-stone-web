@@ -105,11 +105,11 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
 
     // For 55v55 benchmark mode, pad up to 5 generals x 10 soldiers if requested
     const mockTemplates = [
-      { id: 'mock_1', name: '親衛槍将', spriteKey: 'blonde_lancer', troopType: 'spear', preferredTroop: 'spear' },
-      { id: 'mock_2', name: '突撃騎将', spriteKey: 'viking_axe', troopType: 'cavalry', preferredTroop: 'cavalry' },
-      { id: 'mock_3', name: '長弓隊将', spriteKey: 'green_archer', troopType: 'archer', preferredTroop: 'archer' },
-      { id: 'mock_4', name: '魔導軍師', spriteKey: 'purple_mage', troopType: 'archer', preferredTroop: 'archer' },
-      { id: 'mock_5', name: '鉄壁斧将', spriteKey: 'dwarf_berserker', troopType: 'spear', preferredTroop: 'spear' },
+      { id: 'mock_1', name: '親衛槍将', spriteKey: 'blonde_lancer', primaryRole: 'tank', secondaryRole: 'fighter', troopType: 'heavy', preferredTroop: 'heavy' },
+      { id: 'mock_2', name: '影刃騎将', spriteKey: 'viking_axe', primaryRole: 'assassin', secondaryRole: 'fighter', troopType: 'cavalry', preferredTroop: 'cavalry' },
+      { id: 'mock_3', name: '長弓隊将', spriteKey: 'green_archer', primaryRole: 'marksman', secondaryRole: 'assassin', troopType: 'archer', preferredTroop: 'archer' },
+      { id: 'mock_4', name: '紫炎魔導', spriteKey: 'purple_mage', primaryRole: 'mage', secondaryRole: 'support', troopType: 'mage', preferredTroop: 'mage' },
+      { id: 'mock_5', name: '聖癒司祭', spriteKey: 'white_cleric', primaryRole: 'support', secondaryRole: 'mage', troopType: 'archer', preferredTroop: 'archer' },
     ];
 
     const entries = genIds.map((gid) => ({ gen: state.generals[gid], isMock: false }));
@@ -124,6 +124,8 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
             name: tmpl.name,
             isProtagonist: false,
             spriteKey: tmpl.spriteKey,
+            primaryRole: tmpl.primaryRole,
+            secondaryRole: tmpl.secondaryRole,
             troopType: tmpl.troopType,
             preferredTroop: tmpl.preferredTroop,
             soldiers: 10,
@@ -210,6 +212,9 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
         recklessMode: false,
         atkBuffTimer: 0,
         atkBuffMult: 1,
+        stunTimer: 0,
+        shieldBuffTimer: 0,
+        roleSkillCd: 2.0 + Math.random() * 2.5,
         kills: 0,
         shoutText: '',
         shoutTimer: 0,
@@ -256,6 +261,8 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
           alive: true,
           atkBuffTimer: 0,
           atkBuffMult: 1,
+          stunTimer: 0,
+          shieldBuffTimer: 0,
           kills: 0,
           leaderUid: genUnitId,
           offsetFwd: forwardShift,
@@ -310,6 +317,7 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
     outcome: null, // { winner: 'ally'|'enemy'|'draw', pushRatio, reason, casualties, defectedGenerals }
     defectedGenerals: [],
     levelUpEvents: [],
+    roleEvents: [],
     soundEvents: [],
   };
 }
@@ -432,7 +440,10 @@ function dealDamage(battle, attacker, target, mult = 1.0, forceKnockback = 0, op
     isCrit = true;
     critFactor = atkPassives.critMult || 1.5;
   }
-  const reduceFactor = Math.max(0.5, 1 - (defPassives.dmgReducePct || 0));
+  const reduceFactor = Math.max(
+    0.45,
+    1 - (defPassives.dmgReducePct || 0) - (target.shieldBuffTimer > 0 ? 0.25 : 0)
+  );
 
   const raw = (attacker.atk * buff * mult * tri.mult * critFactor - target.def * 0.42) * reduceFactor;
   const dmg = Math.max(3, Math.round(raw * (0.9 + Math.random() * 0.2)));
@@ -541,6 +552,222 @@ function findNearestEnemy(battle, unit, maxSearch = Infinity) {
   return { target: best, distance: bestD };
 }
 
+function isBacklineRole(role) {
+  return role === 'support' || role === 'mage' || role === 'marksman';
+}
+
+function findThreatenedAllyAndAttacker(battle, protector) {
+  let bestThreat = null;
+  let bestAlly = null;
+  let bestScore = -Infinity;
+  const triggerD = TUNING.battle.tankCoverTriggerDist || 155;
+
+  for (const ally of battle.units) {
+    if (!ally.alive || !ally.isGeneral || ally.side !== protector.side || ally.uid === protector.uid) continue;
+    const hpRatio = ally.maxHp > 0 ? ally.hp / ally.maxHp : 1;
+    const needsCover = isBacklineRole(ally.primaryRole) || hpRatio < 0.62;
+    if (!needsCover) continue;
+
+    for (const foe of battle.units) {
+      if (!foe.alive || foe.side === protector.side) continue;
+      const dFoeToAlly = dist(foe.x, foe.y, ally.x, ally.y);
+      if (dFoeToAlly > triggerD) continue;
+      const dProt = dist(protector.x, protector.y, foe.x, foe.y);
+      if (dProt > 360) continue;
+      const score = (foe.isGeneral ? 140 : 40) + (1 - hpRatio) * 120 - dFoeToAlly * 0.6 - dProt * 0.25;
+      if (score > bestScore) {
+        bestScore = score;
+        bestThreat = foe;
+        bestAlly = ally;
+      }
+    }
+  }
+  return { ally: bestAlly, threat: bestThreat };
+}
+
+function findAssassinTarget(battle, unit) {
+  let best = null;
+  let bestScore = -Infinity;
+  for (const other of battle.units) {
+    if (!other.alive || other.side === unit.side) continue;
+    const d = dist(unit.x, unit.y, other.x, other.y);
+    let score = -d * 0.35;
+    if (other.isGeneral) {
+      score += 220;
+      if (isBacklineRole(other.primaryRole)) score += 260;
+      const hpRatio = other.maxHp > 0 ? other.hp / other.maxHp : 1;
+      score += (1 - hpRatio) * 150;
+    } else if (other.troopType === 'archer' || other.troopType === 'mage') {
+      score += 90;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = other;
+    }
+  }
+  return best ? { target: best, distance: dist(unit.x, unit.y, best.x, best.y) } : { target: null, distance: Infinity };
+}
+
+function findMostInjuredAllyGeneral(battle, unit) {
+  let best = null;
+  let lowestRatio = 0.92;
+  for (const other of battle.units) {
+    if (!other.alive || !other.isGeneral || other.side !== unit.side) continue;
+    const ratio = other.maxHp > 0 ? other.hp / other.maxHp : 1;
+    if (ratio < lowestRatio) {
+      lowestRatio = ratio;
+      best = other;
+    }
+  }
+  return best;
+}
+
+function tryExecuteAiRoleSkill(battle, u, target, distance) {
+  if (!u.isGeneral || u.isProtagonist || !u.alive || u.stunTimer > 0) return false;
+  if ((u.roleSkillCd || 0) > 0) return false;
+
+  const role = u.primaryRole || 'fighter';
+  const sk = TUNING.battle.roleSkills?.[role];
+  if (!sk) return false;
+  const cdrMult = 1 - (u.passives?.cdrPct || 0);
+
+  if (role === 'support') {
+    const injured = findMostInjuredAllyGeneral(battle, u);
+    if (!injured && u.hp >= u.maxHp * 0.85) return false;
+    const center = injured && dist(u.x, u.y, injured.x, injured.y) <= sk.radius + 90 ? injured : u;
+    u.roleSkillCd = sk.cooldownSec * cdrMult;
+    const charmBonus = 1 + ((u.charm || 50) - 50) * 0.005;
+    addEffect(battle, { type: 'ring', x: center.x, y: center.y - 14, radius: sk.radius, color: '#4ee696', life: 0.48, maxLife: 0.48 });
+    let healedCount = 0;
+    for (const a of battle.units) {
+      if (!a.alive || a.side !== u.side) continue;
+      if (dist(center.x, center.y, a.x, a.y) <= sk.radius) {
+        const healAmt = Math.round(a.maxHp * sk.healRatio * charmBonus);
+        a.hp = Math.min(a.maxHp, a.hp + healAmt);
+        a.atkBuffTimer = Math.max(a.atkBuffTimer || 0, sk.atkBuffSec);
+        a.atkBuffMult = Math.max(a.atkBuffMult || 1, sk.atkBuffMult);
+        healedCount++;
+      }
+    }
+    addPopup(battle, center.x, center.y - 54, `${sk.name}! 回復`, '#6bffab', 1.18);
+    u.shoutText = `${sk.name}！`;
+    u.shoutTimer = 1.8;
+    battle.roleEvents.push({ type: 'heal', generalName: u.name, targetName: center.name, count: healedCount, time: battle.elapsedSec });
+    battle.soundEvents.push('skill');
+    return true;
+  }
+
+  if (!target || !target.alive) return false;
+
+  if (role === 'tank') {
+    if (distance > sk.radius + 35) return false;
+    u.roleSkillCd = sk.cooldownSec * cdrMult;
+    addEffect(battle, { type: 'ring', x: u.x, y: u.y - 14, radius: sk.radius, color: '#5cb8ff', life: 0.4, maxLife: 0.4 });
+    u.shieldBuffTimer = Math.max(u.shieldBuffTimer || 0, 3.5);
+    let stunned = 0;
+    for (const foe of battle.units) {
+      if (!foe.alive || foe.side === u.side) continue;
+      if (dist(u.x, u.y, foe.x, foe.y) <= sk.radius) {
+        dealDamage(battle, u, foe, sk.damageMult, 32);
+        foe.stunTimer = Math.max(foe.stunTimer || 0, sk.stunSec);
+        stunned++;
+      }
+    }
+    addPopup(battle, u.x, u.y - 56, `${sk.name}! STUN`, '#7cc9ff', 1.2);
+    u.shoutText = `${sk.name}！`;
+    u.shoutTimer = 1.8;
+    battle.roleEvents.push({ type: 'stun', generalName: u.name, count: stunned, time: battle.elapsedSec });
+    return true;
+  }
+
+  if (role === 'assassin') {
+    if (distance < 55 || distance > sk.dashDist + 80) return false;
+    u.roleSkillCd = sk.cooldownSec * cdrMult;
+    const sx = u.x;
+    const sy = u.y;
+    const dx = target.x - u.x;
+    const dy = target.y - u.y;
+    const d = Math.max(1, Math.hypot(dx, dy));
+    const step = Math.min(sk.dashDist, Math.max(0, d - 24));
+    u.x = clamp(u.x + (dx / d) * step, 45, TUNING.battle.arenaWidth - 45);
+    u.y = clamp(u.y + (dy / d) * step, 45, TUNING.battle.arenaHeight - 45);
+    u.facingX = dx;
+    addEffect(battle, { type: 'dash', x1: sx, y1: sy - 18, x2: u.x, y2: u.y - 18, color: '#ff5e8e', life: 0.3, maxLife: 0.3 });
+    dealDamage(battle, u, target, sk.damageMult, 24);
+    addPopup(battle, u.x, u.y - 56, `${sk.name}!`, '#ff88b2', 1.24);
+    u.shoutText = '後衛を討つ！';
+    u.shoutTimer = 1.8;
+    battle.roleEvents.push({ type: 'assassinate', generalName: u.name, targetName: target.name, time: battle.elapsedSec });
+    return true;
+  }
+
+  if (role === 'mage') {
+    if (distance > sk.castRange) return false;
+    u.roleSkillCd = sk.cooldownSec * cdrMult;
+    const tx = target.x;
+    const ty = target.y;
+    addEffect(battle, { type: 'ring', x: tx, y: ty - 10, radius: sk.radius, color: '#c084ff', life: 0.45, maxLife: 0.45 });
+    addEffect(battle, { type: 'burst', x: tx, y: ty - 10, radius: sk.radius * 0.65, color: 'rgba(192, 132, 255, 0.55)', life: 0.35, maxLife: 0.35 });
+    const intScale = (u.magicAtk || u.atk) / Math.max(1, u.atk);
+    for (const foe of battle.units) {
+      if (!foe.alive || foe.side === u.side) continue;
+      if (dist(tx, ty, foe.x, foe.y) <= sk.radius) {
+        dealDamage(battle, u, foe, sk.damageMult * Math.max(1, intScale), 18, { isRanged: true, isMagic: true });
+      }
+    }
+    addPopup(battle, tx, ty - 54, `${sk.name}!`, '#dfb8ff', 1.24);
+    u.shoutText = `${sk.name}！`;
+    u.shoutTimer = 1.8;
+    battle.roleEvents.push({ type: 'aoe', generalName: u.name, targetName: target.name, time: battle.elapsedSec });
+    return true;
+  }
+
+  if (role === 'marksman') {
+    if (distance > sk.castRange) return false;
+    u.roleSkillCd = sk.cooldownSec * cdrMult;
+    const foes = battle.units
+      .filter((f) => f.alive && f.side !== u.side && dist(u.x, u.y, f.x, f.y) <= sk.castRange + 30)
+      .sort((a, b) => dist(u.x, u.y, a.x, a.y) - dist(u.x, u.y, b.x, b.y))
+      .slice(0, sk.targets || 3);
+    for (const foe of foes) {
+      battle.projectiles.push({
+        x: u.x,
+        y: u.y - 22,
+        tx: foe.x,
+        ty: foe.y - 18,
+        targetUid: foe.uid,
+        attackerUid: u.uid,
+        side: u.side,
+        isFire: false,
+        isMagic: false,
+        damageMult: sk.damageMult,
+        speed: TUNING.battle.projectileSpeed * 1.25,
+        life: 1.4,
+      });
+    }
+    addPopup(battle, u.x, u.y - 54, `${sk.name}!`, '#ffe680', 1.18);
+    battle.roleEvents.push({ type: 'volley', generalName: u.name, count: foes.length, time: battle.elapsedSec });
+    return true;
+  }
+
+  if (role === 'fighter') {
+    if (distance > sk.radius + 15) return false;
+    u.roleSkillCd = sk.cooldownSec * cdrMult;
+    addEffect(battle, { type: 'ring', x: u.x, y: u.y - 14, radius: sk.radius, color: '#ff9259', life: 0.34, maxLife: 0.34 });
+    for (const foe of battle.units) {
+      if (!foe.alive || foe.side === u.side) continue;
+      if (dist(u.x, u.y, foe.x, foe.y) <= sk.radius) {
+        dealDamage(battle, u, foe, sk.damageMult, sk.knockback || 45);
+      }
+    }
+    addPopup(battle, u.x, u.y - 54, `${sk.name}!`, '#ffb385', 1.2);
+    battle.roleEvents.push({ type: 'aoe', generalName: u.name, time: battle.elapsedSec });
+    return true;
+  }
+
+  return false;
+}
+
 function executeProtagonistAction(battle, protag) {
   // 1) Skills
   const req = battle.input.skillRequested;
@@ -616,10 +843,15 @@ function executeProtagonistAction(battle, protag) {
       if (!u.alive || u.side === protag.side) continue;
       if (dist(protag.x, protag.y, u.x, u.y) <= sk.radius) {
         dealDamage(battle, protag, u, sk.damageMult, sk.knockback);
+        if (sk.stunSec) {
+          u.stunTimer = Math.max(u.stunTimer || 0, sk.stunSec);
+          addPopup(battle, u.x, u.y - 52, 'STUN!', '#ffe866', 1.12);
+        }
       }
     }
     triggerShake(battle, 5, 0.2);
-    addPopup(battle, protag.x, protag.y - 58, sk.name + '!', '#ffd56b', 1.25);
+    addPopup(battle, protag.x, protag.y - 58, sk.name + '! スタン', '#ffd56b', 1.25);
+    battle.roleEvents.push({ type: 'stun', generalName: protag.name, time: battle.elapsedSec });
     battle.soundEvents.push('skill');
     return;
   }
@@ -633,19 +865,26 @@ function executeProtagonistAction(battle, protag) {
       y: protag.y - 14,
       radius: sk.radius,
       color: '#3ee084',
-      life: 0.45,
-      maxLife: 0.45,
+      life: 0.52,
+      maxLife: 0.52,
     });
     for (const u of battle.units) {
-      if (!u.alive || u.side !== protag.side) continue;
-      if (dist(protag.x, protag.y, u.x, u.y) <= sk.radius) {
+      if (!u.alive) continue;
+      const d = dist(protag.x, protag.y, u.x, u.y);
+      if (u.side === protag.side && d <= sk.radius) {
         const heal = Math.round(u.maxHp * sk.healRatio);
         u.hp = Math.min(u.maxHp, u.hp + heal);
         u.atkBuffTimer = sk.atkBuffSec;
         u.atkBuffMult = sk.atkBuffMult;
+        u.shieldBuffTimer = sk.shieldSec || 4.0;
+      } else if (u.side !== protag.side && d <= sk.radius * 0.58) {
+        // Ultimate shockwave also blasts nearby enemies
+        dealDamage(battle, protag, u, sk.damageMult || 1.35, 50);
       }
     }
-    addPopup(battle, protag.x, protag.y - 58, '鼓舞の咆哮! 攻UP/回復', '#6bffab', 1.22);
+    triggerShake(battle, 6, 0.24);
+    addPopup(battle, protag.x, protag.y - 62, '必殺: 覇王の鼓舞! 回復/障壁', '#6bffab', 1.32);
+    battle.roleEvents.push({ type: 'ult', generalName: protag.name, time: battle.elapsedSec });
     battle.soundEvents.push('skill');
     return;
   }
@@ -765,7 +1004,18 @@ export function stepBattleSim(battle, rawDt) {
     if (u.hitFlash > 0) u.hitFlash = Math.max(0, u.hitFlash - dt);
     if (u.attackCd > 0) u.attackCd = Math.max(0, u.attackCd - dt);
     if (u.atkBuffTimer > 0) u.atkBuffTimer = Math.max(0, u.atkBuffTimer - dt);
+    if (u.shieldBuffTimer > 0) u.shieldBuffTimer = Math.max(0, u.shieldBuffTimer - dt);
+    if (u.roleSkillCd > 0) u.roleSkillCd = Math.max(0, u.roleSkillCd - dt);
+    if (u.coverShoutCd > 0) u.coverShoutCd = Math.max(0, u.coverShoutCd - dt);
     if (u.shoutTimer > 0) u.shoutTimer = Math.max(0, u.shoutTimer - dt);
+
+    // Stunned units cannot move or act until stun expires
+    if (u.stunTimer > 0) {
+      u.stunTimer = Math.max(0, u.stunTimer - dt);
+      u.vx = 0;
+      u.vy = 0;
+      continue;
+    }
 
     // Protagonist direct movement via MOBA joystick when active or Auto OFF
     if (u.isProtagonist && (!battle.autoProtagonist || battle.manualOverrideTimer > 0)) {
@@ -804,28 +1054,107 @@ export function stepBattleSim(battle, rawDt) {
       u.recklessMode = false;
     }
 
-    const { target, distance } = findNearestEnemy(battle, u);
-    if (!target) {
+    const nearest = findNearestEnemy(battle, u);
+    if (!nearest.target) {
       u.vx = 0;
       u.vy = 0;
       continue;
     }
 
-    // Protagonist auto-skills when Auto is ON
-    if (u.isProtagonist && battle.autoProtagonist && battle.manualOverrideTimer <= 0) {
-      if (distance < 95 && battle.skillCooldowns.cleave <= 0) {
-        battle.input.skillRequested = 'cleave';
-      } else if (u.hp < u.maxHp * 0.72 && battle.skillCooldowns.rally <= 0) {
-        battle.input.skillRequested = 'rally';
-      } else if (distance > 140 && distance < 260 && battle.skillCooldowns.dash <= 0) {
-        battle.input.skillRequested = 'dash';
-      }
-    }
-
-    // Movement goal
+    // MOBA Role-Driven Target Selection & Positioning (Ally Cover / Backline Dive / Kiting / Support)
+    let target = nearest.target;
+    let distance = nearest.distance;
     let goalX = target.x;
     let goalY = target.y;
     let shouldHold = false;
+    let kiteAway = false;
+
+    if (u.isGeneral && effectiveOrder !== 'defend') {
+      const pRole = u.primaryRole || 'fighter';
+      const sRole = u.secondaryRole || '';
+
+      // 1) Tank (or Fighter/Tank) covers threatened backline/low-HP allies!
+      if (pRole === 'tank' || sRole === 'tank') {
+        const { ally: threatenedAlly, threat } = findThreatenedAllyAndAttacker(battle, u);
+        if (threat && threatenedAlly) {
+          target = threat;
+          distance = dist(u.x, u.y, threat.x, threat.y);
+          goalX = threat.x;
+          goalY = threat.y;
+          if ((u.coverShoutCd || 0) <= 0) {
+            u.coverShoutCd = 4.5;
+            u.shoutText = `${threatenedAlly.name}をカバー！`;
+            u.shoutTimer = 1.9;
+            addEffect(battle, {
+              type: 'coverLine',
+              x1: u.x,
+              y1: u.y - 20,
+              x2: threatenedAlly.x,
+              y2: threatenedAlly.y - 20,
+              color: '#5cb8ff',
+              life: 0.45,
+              maxLife: 0.45,
+            });
+            battle.roleEvents.push({
+              type: 'cover',
+              generalName: u.name,
+              targetName: threatenedAlly.name,
+              time: battle.elapsedSec,
+            });
+          }
+        }
+      }
+
+      // 2) Assassin hunts enemy backline (Marksman / Mage / Support)
+      if (pRole === 'assassin' || (sRole === 'assassin' && pRole === 'fighter' && distance > 110)) {
+        const prey = findAssassinTarget(battle, u);
+        if (prey.target) {
+          target = prey.target;
+          distance = prey.distance;
+          goalX = target.x;
+          goalY = target.y;
+        }
+      }
+
+      // 3) Support stays near injured ally general to heal & buff
+      if (pRole === 'support') {
+        const injured = findMostInjuredAllyGeneral(battle, u);
+        if (injured && injured.uid !== u.uid) {
+          const dToAlly = dist(u.x, u.y, injured.x, injured.y);
+          if (dToAlly > TUNING.battle.supportFollowDist) {
+            // Stay slightly behind ally toward own base
+            const backX = u.side === 'ally' ? -55 : 55;
+            const backY = u.side === 'ally' ? 35 : -35;
+            goalX = clamp(injured.x + backX, 60, TUNING.battle.arenaWidth - 60);
+            goalY = clamp(injured.y + backY, 60, TUNING.battle.arenaHeight - 60);
+          }
+        }
+        if (nearest.distance < TUNING.battle.kiteMinDist * 0.85) {
+          kiteAway = true;
+        }
+      }
+
+      // 4) Marksman & Mage keep safe distance (kiting when melee approaches!)
+      if (pRole === 'marksman' || pRole === 'mage') {
+        if (nearest.distance < TUNING.battle.kiteMinDist) {
+          kiteAway = true;
+        }
+      }
+
+      // Execute AI General's Representative MOBA Skill
+      tryExecuteAiRoleSkill(battle, u, target, distance);
+    }
+
+    // Protagonist auto-skills when Auto is ON
+    if (u.isProtagonist && battle.autoProtagonist && battle.manualOverrideTimer <= 0) {
+      if (distance < 105 && battle.skillCooldowns.cleave <= 0) {
+        battle.input.skillRequested = 'cleave';
+      } else if (u.hp < u.maxHp * 0.72 && battle.skillCooldowns.rally <= 0) {
+        battle.input.skillRequested = 'rally';
+      } else if (distance > 125 && distance < 260 && battle.skillCooldowns.dash <= 0) {
+        battle.input.skillRequested = 'dash';
+      }
+    }
 
     if (effectiveOrder === 'defend') {
       const anchor = u.isGeneral ? { x: u.homeX, y: u.homeY } : unitByUid.get(u.leaderUid) || { x: u.x, y: u.y };
@@ -835,6 +1164,13 @@ export function stepBattleSim(battle, rawDt) {
         goalY = anchor.y + (u.isGeneral ? 0 : (u.offsetPerp || 0) * 0.4);
         if (dist(u.x, u.y, goalX, goalY) < 22) shouldHold = true;
       }
+    } else if (kiteAway) {
+      // Step away from nearest threat toward own side while firing
+      const awayX = u.x - nearest.target.x;
+      const awayY = u.y - nearest.target.y;
+      const len = Math.max(1, Math.hypot(awayX, awayY));
+      goalX = clamp(u.x + (awayX / len) * 120, 60, TUNING.battle.arenaWidth - 60);
+      goalY = clamp(u.y + (awayY / len) * 120, 60, TUNING.battle.arenaHeight - 60);
     } else if (!u.isGeneral && effectiveOrder === 'auto') {
       // Soldiers prefer staying loosely near their general until enemy is close
       const leader = unitByUid.get(u.leaderUid);
@@ -844,8 +1180,8 @@ export function stepBattleSim(battle, rawDt) {
       }
     }
 
-    // Attack if in range
-    if (distance <= u.range) {
+    // Attack if in range (ranged kiting units still step back between shots!)
+    if (distance <= u.range && (!kiteAway || u.attackCd <= 0)) {
       u.vx = 0;
       u.vy = 0;
       u.facingX = target.x - u.x;
@@ -944,7 +1280,7 @@ export function stepBattleSim(battle, rawDt) {
           addEffect(battle, { type: 'burst', x: p.tx, y: p.ty, radius: 22, color: '#c084ff', life: 0.22, maxLife: 0.22 });
           dealDamage(battle, attacker, target, 1.0, 0, { isRanged: true, isMagic: true });
         } else {
-          dealDamage(battle, attacker, target, TUNING.battle.arrowDamageScale, 0, { isRanged: true });
+          dealDamage(battle, attacker, target, p.damageMult || TUNING.battle.arrowDamageScale, 0, { isRanged: true });
         }
       }
       battle.projectiles.splice(i, 1);

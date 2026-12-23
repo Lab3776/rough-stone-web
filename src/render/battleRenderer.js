@@ -5,6 +5,7 @@
 // ============================================================================
 
 import { TUNING } from '../config/tuning.js';
+import { ROLES } from '../data/worldData.js';
 
 const GRASS_TUFTS = [];
 for (let i = 0; i < 85; i++) {
@@ -249,15 +250,35 @@ export class BattleRenderer {
         ctx.fillRect(bx, by, Math.max(0, (bw * u.hp) / u.maxHp), bh);
       }
 
-      // General name tag & shout bubble
+      // Shield buff ring
+      if (u.shieldBuffTimer > 0) {
+        ctx.strokeStyle = 'rgba(99, 230, 255, 0.85)';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(u.x, u.y - drawH * 0.45, u.isGeneral ? 26 : 16, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Stun overhead indicator
+      if (u.stunTimer > 0) {
+        ctx.font = 'bold 11px "Segoe UI", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#ffe866';
+        ctx.fillText('★ STUN ★', u.x, u.y - drawH - (u.isGeneral ? 26 : 12));
+      }
+
+      // General name tag, role short tag & shout bubble
       if (u.isGeneral) {
         ctx.font = 'bold 11px "Segoe UI", sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillStyle = 'rgba(12, 18, 30, 0.78)';
-        const label = u.isProtagonist ? `★${u.name}` : u.name;
+        const r1 = ROLES[u.primaryRole];
+        const r2 = ROLES[u.secondaryRole];
+        const roleBadge = r1 ? `[${r1.short}${r2 ? '/' + r2.short : ''}]` : '';
+        const label = `${u.isProtagonist ? '★' : ''}${u.name} ${roleBadge}`;
         const tw = ctx.measureText(label).width;
+        ctx.fillStyle = 'rgba(12, 18, 30, 0.8)';
         ctx.fillRect(u.x - tw / 2 - 4, u.y - drawH - 22, tw + 8, 14);
-        ctx.fillStyle = u.isProtagonist ? '#ffe285' : '#ffffff';
+        ctx.fillStyle = u.isProtagonist ? '#ffe285' : r1?.color || '#ffffff';
         ctx.fillText(label, u.x, u.y - drawH - 11);
 
         if (u.shoutTimer > 0 && u.shoutText) {
@@ -341,6 +362,15 @@ export class BattleRenderer {
         ctx.moveTo(e.x1, e.y1);
         ctx.lineTo(e.x2, e.y2);
         ctx.stroke();
+      } else if (e.type === 'coverLine') {
+        ctx.strokeStyle = e.color;
+        ctx.lineWidth = 3.5;
+        ctx.setLineDash([8, 6]);
+        ctx.beginPath();
+        ctx.moveTo(e.x1, e.y1);
+        ctx.lineTo(e.x2, e.y2);
+        ctx.stroke();
+        ctx.setLineDash([]);
       } else if (e.type === 'spark') {
         ctx.fillStyle = e.color;
         ctx.beginPath();
