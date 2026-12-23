@@ -136,7 +136,8 @@ function updateAiDecision(state, squad) {
   }
   const ratio = maxSoldiers > 0 ? alive.soldiers / maxSoldiers : 1;
 
-  if (ratio < 0.35) {
+  // After being knocked back from battle, briefly regroup toward nearest allied base
+  if (squad.battleCooldownSec > 2.0 || ratio < 0.35) {
     let bestAllied = null;
     let bestD = Infinity;
     for (const b of Object.values(state.bases)) {
@@ -293,6 +294,19 @@ export function checkUnificationEnding(state) {
     }
   }
   return null;
+}
+
+export function checkEndConditions(state) {
+  const protag = state.generals[state.protagonist.generalId];
+  if (protag && protag.status === 'dead') {
+    return {
+      type: 'protagonist_dead',
+      title: '名もなき武将の戦死',
+      summary: `第${state.day}日、主人公レンは戦場の露と消えた。勢力同士の戦争はなおも続くが、一人の兵士の物語はここで幕を閉じる。`,
+      day: state.day,
+    };
+  }
+  return checkUnificationEnding(state);
 }
 
 export function stepFieldSim(state, rawDt, callbacks = {}) {
@@ -465,10 +479,10 @@ export function stepFieldSim(state, rawDt, callbacks = {}) {
   // 3) Autonomous & player base captures
   stepBaseCaptures(state, dt, callbacks);
 
-  // 4) Unification check
-  const unification = checkUnificationEnding(state);
-  if (unification) {
-    events.ending = unification;
+  // 4) End conditions check (Protagonist Death or Unification)
+  const endObj = checkEndConditions(state);
+  if (endObj) {
+    events.ending = endObj;
   }
 
   return events;

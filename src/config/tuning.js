@@ -22,9 +22,9 @@ export const TUNING = {
     speedPresets: [0, 1, 2, 4], // Pause, 1x, 2x, 4x
     contactRadius: 42,          // distance between opposing squads to trigger battle
     baseInteractRadius: 56,     // distance to enter / capture a base
-    battleCooldownSec: 3.5,     // grace period after knockback before same pair re-engages
-    knockbackMinDist: 75,       // winner / pusher slight recoil
-    knockbackMaxDist: 240,      // loser / pushed-back strong recoil
+    battleCooldownSec: 7.5,     // grace period after knockback before same pair re-engages
+    knockbackMinDist: 65,       // winner / pusher slight recoil
+    knockbackMaxDist: 300,      // loser / pushed-back strong recoil
     aiThinkIntervalSec: 0.65,   // AI world squad decision cadence
     aiAutoBattleResolveSec: 2.2,// duration of off-screen AI-vs-AI skirmish ticks
     baseCaptureRatePerSec: 24,  // progress % per second when unopposed squad sits on enemy/neutral base
@@ -53,7 +53,7 @@ export const TUNING = {
     preferredTroopDefBonus: 1.15,
     generalMoveSpeed: 118,
     soldierMoveSpeed: 124,
-    protagonistSpeedBonus: 1.18,
+    protagonistSpeedBonus: 1.04,
     attackRangeMelee: 44,
     attackRangeSpear: 54,
     attackRangeArcher: 235,
@@ -148,8 +148,8 @@ export const TUNING = {
     xpLevelScale: 1.35,
     levelUpStatGain: { hp: 18, atk: 3, def: 2, leadership: 2, charm: 1 },
     soldierPowerPerLevel: 0.08,
-    protagonistDeathHpChance: 0.55,   // lethal chance if protagonist falls in battle
-    protagonistCaptureChance: 0.25,   // captured chance if not killed
+    protagonistDeathHpChance: 0.25,   // lethal chance if protagonist falls in battle
+    protagonistCaptureChance: 0.30,   // captured chance if not killed
     protagonistInjuryDays: 4,
     captureRansomCost: 140,
     captureEscapeChance: 0.48,

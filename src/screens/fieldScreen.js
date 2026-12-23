@@ -80,11 +80,14 @@ export function mountFieldScreen(root, app) {
     const myFaction = state.factions[state.playerFactionId];
     const rank = getProtagonistRankInfo(state);
     const totalBases = Object.keys(state.bases).length;
-    const myBases = getFactionBaseCount(state, state.playerFactionId);
+    const azureB = getFactionBaseCount(state, 'azure');
+    const crimsonB = getFactionBaseCount(state, 'crimson');
+    const verdantB = getFactionBaseCount(state, 'verdant');
 
     root.querySelector('#hud-day').innerHTML = `第 <strong>${state.day}</strong> 日`;
-    root.querySelector('#hud-bases').innerHTML = `${myFaction.short}: <strong>${myBases}/${totalBases}</strong>`;
-    root.querySelector('#hud-rank').innerHTML = `${rank.name}`;
+    root.querySelector('#hud-bases').innerHTML =
+      `<span style="color:#5bb4ff;">蒼${azureB}</span> / <span style="color:#ff6b7a;">紅${crimsonB}</span> / <span style="color:#65e89a;">翠${verdantB}</span> (全${totalBases})`;
+    root.querySelector('#hud-rank').innerHTML = `${myFaction.short}・<strong>${rank.name}</strong>`;
     root.querySelector('#hud-gold').innerHTML = `個人 <strong>${state.protagonist.personalGold}G</strong> / 勢力 <strong>${myFaction.treasury}G</strong>`;
 
     // Speed buttons highlight
@@ -268,9 +271,11 @@ export function mountFieldScreen(root, app) {
 
     const events = stepFieldSim(state, dt, {
       onBaseCaptured: (_st, base, facId) => {
+        const col = state.factions[facId]?.color || '#f6c453';
+        renderer.triggerCaptureBurst(base.x, base.y, col);
         if (facId === state.playerFactionId) {
           app.sfx.capture();
-          app.toast(`「${base.name}」を制圧しました！`);
+          app.toast(`「${base.name}」を制圧しました！（収入 +${base.income}G・補充拠点増加）`);
         }
       },
     });

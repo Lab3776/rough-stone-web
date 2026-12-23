@@ -22,6 +22,11 @@ export class FieldRenderer {
     this.atlas = atlas;
     this.camera = { x: 240, y: 520 };
     this.clickPing = null; // { x, y, t }
+    this.captureBursts = []; // { x, y, color, t, maxT }
+  }
+
+  triggerCaptureBurst(worldX, worldY, color) {
+    this.captureBursts.push({ x: worldX, y: worldY, color, t: 1.1, maxT: 1.1 });
   }
 
   centerOn(worldX, worldY, viewW, viewH) {
@@ -70,6 +75,24 @@ export class FieldRenderer {
       ctx.lineWidth = 3;
       ctx.beginPath();
       ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    for (let i = this.captureBursts.length - 1; i >= 0; i--) {
+      const b = this.captureBursts[i];
+      b.t -= dt;
+      if (b.t <= 0) {
+        this.captureBursts.splice(i, 1);
+        continue;
+      }
+      const prog = 1 - b.t / b.maxT;
+      ctx.save();
+      ctx.globalAlpha = 1 - prog;
+      ctx.strokeStyle = b.color;
+      ctx.lineWidth = 6 * (1 - prog) + 2;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, 28 + prog * 92, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }
