@@ -256,7 +256,8 @@ class RoughStoneApp {
     }
     this.navigate('field');
     if (report && !report.isMock) {
-      this.toast(`合戦終了: 味方損耗${report.casualtiesAlly}兵 / 敵損耗${report.casualtiesEnemy}兵`);
+      const bonusMsg = report.personalGoldEarned > 0 ? ` / 勝利ボーナス +${report.personalGoldEarned}G` : '';
+      this.toast(`合戦終了: 味方損耗${report.casualtiesAlly}兵 / 敵損耗${report.casualtiesEnemy}兵${bonusMsg}`);
     }
   }
 

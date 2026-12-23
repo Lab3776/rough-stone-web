@@ -13,6 +13,7 @@ import {
 import { STAT_KEYS, STAT_META } from '../core/stats.js';
 import { BattleRenderer } from '../render/battleRenderer.js';
 import { applyFieldKnockback } from '../sim/fieldSim.js';
+import { computeBattleGoldBonus } from '../sim/battleResolution.js';
 
 export function mountBattleScreen(root, app) {
   const { state } = app;
@@ -430,10 +431,19 @@ export function mountBattleScreen(root, app) {
       const defectLines = out.defectedGenerals.length
         ? `<br>寝返り発生: ${out.defectedGenerals.map((d) => `${d.name}(${d.toSide === 'ally' ? '味方へ' : '敵へ'})`).join('、')}`
         : '';
+      const bonus = computeBattleGoldBonus(state, battle);
+      const bonusLine = battle.isMock
+        ? `<div id="battle-result-bonus" style="margin-top:6px;color:#b6c7e2;">模擬戦のため金貨ボーナスの加算はありません</div>`
+        : bonus.personalBonus > 0
+        ? `<div id="battle-result-bonus" style="margin-top:6px;padding:6px 8px;border-radius:7px;background:rgba(46,213,115,0.14);border:1px solid rgba(46,213,115,0.45);color:#89f3b4;">
+            <strong>勝利ボーナス:</strong> 個人金 <strong>+${bonus.personalBonus}G</strong>（基本${bonus.basePersonal}G + 撃破${bonus.killBonus}G）
+            ${bonus.factionBonus > 0 ? ` ／ 勢力資金 <strong>+${bonus.factionBonus}G</strong>` : ''}
+          </div>`
+        : `<div id="battle-result-bonus" style="margin-top:6px;color:#ffb2ba;">勝利ボーナスなし（個人金 +0G）</div>`;
       resultBody.innerHTML = `
         残存兵力: 味方 <strong>${out.allyAlive}体</strong> vs 敵 <strong>${out.enemyAlive}体</strong><br>
         押し込み度: <strong>${Math.round(out.pushRatio * 100)}%</strong> ／ 戦闘時間: ${out.durationSec}秒<br>
-        実測フレームレート: <strong>${currentFps} fps</strong>${defectLines}
+        実測フレームレート: <strong>${currentFps} fps</strong>${defectLines}${bonusLine}
       `;
       resultModal.classList.remove('hidden');
     }

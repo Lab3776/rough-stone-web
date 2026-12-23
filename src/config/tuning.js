@@ -151,8 +151,10 @@ export const TUNING = {
     replenishCostPerSoldier: 12,
     replenishCostPerDragon: 120,
     recruitBaseCost: 220,
-    personalSalaryByRank: [35, 65, 110, 220],
-    battleWinPersonalBonus: 70,
+    personalDailySalaryByRank: [18, 32, 55, 95], // Paid every in-game day (personalGold only)
+    personalSalaryByRank: [54, 96, 165, 285],    // Reference 3-day equivalent
+    battleWinPersonalBonus: 80,
+    battleKillPersonalBonus: 8,
     battleDrawPersonalBonus: 25,
     battleWinFactionBonus: 180,
     itemPrices: {

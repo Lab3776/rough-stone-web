@@ -17,8 +17,25 @@ export function getFactionIncomePerCycle(state, factionId) {
   return sum;
 }
 
+export function getDailyPersonalSalary(state) {
+  const rankIdx = Math.max(0, Math.min(3, state.protagonist.rank));
+  return TUNING.domestic.personalDailySalaryByRank[rankIdx] || 18;
+}
+
+export function processDailySalary(state) {
+  const salary = getDailyPersonalSalary(state);
+  state.protagonist.personalGold += salary;
+  pushLog(state, `【給料】日次俸禄（個人金） +${salary}G → ${state.protagonist.personalGold}G`, 'good');
+  return salary;
+}
+
 export function processPeriodicIncome(state) {
-  if (state.day % TUNING.field.incomeIntervalDays !== 0) return false;
+  // Personal salary accrues every in-game day (strictly separated from faction treasury)
+  const salaryPaid = processDailySalary(state);
+
+  if (state.day % TUNING.field.incomeIntervalDays !== 0) {
+    return { salaryPaid, factionIncomePaid: 0 };
+  }
 
   for (const fac of Object.values(state.factions)) {
     const income = getFactionIncomePerCycle(state, fac.id);
@@ -27,17 +44,13 @@ export function processPeriodicIncome(state) {
     }
   }
 
-  const rankIdx = Math.max(0, Math.min(3, state.protagonist.rank));
-  const salary = TUNING.domestic.personalSalaryByRank[rankIdx] || 35;
-  state.protagonist.personalGold += salary;
-
   const myIncome = getFactionIncomePerCycle(state, state.playerFactionId);
   pushLog(
     state,
-    `【定期収入】勢力収入 +${myIncome}G ／ 主人公俸禄(個人) +${salary}G`,
+    `【勢力定期収入】拠点税収（勢力資金） +${myIncome}G`,
     'good'
   );
-  return true;
+  return { salaryPaid, factionIncomePaid: myIncome };
 }
 
 export function isAtAlliedBase(state) {

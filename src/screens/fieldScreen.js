@@ -12,7 +12,7 @@ import {
   defectProtagonistToFaction,
   resolveProtagonistCapture,
 } from '../sim/protagonistSim.js';
-import { tryUseMedicineOnSelf } from '../sim/domesticSim.js';
+import { tryUseMedicineOnSelf, getDailyPersonalSalary } from '../sim/domesticSim.js';
 import { FieldRenderer } from '../render/fieldRenderer.js';
 
 export function mountFieldScreen(root, app) {
@@ -115,7 +115,9 @@ export function mountFieldScreen(root, app) {
     root.querySelector('#hud-bases').innerHTML =
       `<span style="color:#5bb4ff;">蒼${azureB}</span> / <span style="color:#ff6b7a;">紅${crimsonB}</span> / <span style="color:#65e89a;">翠${verdantB}</span> (全${totalBases})`;
     root.querySelector('#hud-rank').innerHTML = `${myFaction.short}・<strong>${rank.name}</strong>`;
-    root.querySelector('#hud-gold').innerHTML = `個人 <strong>${state.protagonist.personalGold}G</strong> / 勢力 <strong>${myFaction.treasury}G</strong>`;
+    const dailySalary = getDailyPersonalSalary(state);
+    root.querySelector('#hud-gold').innerHTML =
+      `個人 <strong>${state.protagonist.personalGold}G</strong><span style="color:#7ef3b0;font-size:10.5px;">(+${dailySalary}/日)</span> / 勢力 <strong>${myFaction.treasury}G</strong>`;
 
     // Speed buttons highlight
     root.querySelectorAll('#speed-controls button').forEach((btn) => {

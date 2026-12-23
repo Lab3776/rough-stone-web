@@ -10,6 +10,7 @@ import { getProtagonistRankInfo } from '../core/state.js';
 import { formatGrowthSummary } from '../core/stats.js';
 import {
   getFactionIncomePerCycle,
+  getDailyPersonalSalary,
   isAtAlliedBase,
   getReplenishableGenerals,
   getDistributionTargets,
@@ -38,7 +39,7 @@ export function mountDomesticScreen(root, app) {
     const distTargets = getDistributionTargets(state);
     const wanderers = Object.values(state.generals).filter((g) => g.factionId === null);
     const canRecruit = canRecruitWanderer(state);
-    const salary = TUNING.domestic.personalSalaryByRank[Math.max(0, Math.min(3, state.protagonist.rank))] || 35;
+    const dailySalary = getDailyPersonalSalary(state);
 
     root.innerHTML = `
       <section class="panel-screen" data-screen="domestic">
@@ -109,7 +110,7 @@ export function mountDomesticScreen(root, app) {
             <div class="card">
               <h2>支配拠点と定期収入（${alliedBases.length}拠点）</h2>
               <p class="muted">
-                ${TUNING.field.incomeIntervalDays}日ごとに拠点合計 <strong>+${totalIncome}G</strong> が勢力資金へ、主人公へ個人俸禄 <strong>+${salary}G</strong> が支給されます。拠点を制圧すると収入と補充拠点が増えます。
+                毎日、主人公へ個人給料 <strong>+${dailySalary}G/日</strong> が支給されます。${TUNING.field.incomeIntervalDays}日ごとに拠点合計 <strong>+${totalIncome}G</strong> が勢力資金へ入ります（個人金と勢力資金は分離）。
               </p>
               <div style="display:flex;flex-wrap:wrap;gap:6px;">
                 ${alliedBases

@@ -24,6 +24,36 @@ export function grantGeneralXp(state, general, xpAmount) {
   return levelUps;
 }
 
+export function computeBattleGoldBonus(state, battle) {
+  const outcome = battle?.outcome;
+  if (!outcome) {
+    return { personalBonus: 0, basePersonal: 0, killBonus: 0, factionBonus: 0, protagKills: 0 };
+  }
+  const protagRec = outcome.summaryByGeneral?.[state?.protagonist?.generalId];
+  const protagKills = protagRec ? protagRec.kills : 0;
+  if (outcome.winner === 'ally') {
+    const basePersonal = TUNING.domestic.battleWinPersonalBonus;
+    const killBonus = protagKills * (TUNING.domestic.battleKillPersonalBonus || 8);
+    return {
+      personalBonus: basePersonal + killBonus,
+      basePersonal,
+      killBonus,
+      factionBonus: TUNING.domestic.battleWinFactionBonus,
+      protagKills,
+    };
+  }
+  if (outcome.winner === 'draw') {
+    return {
+      personalBonus: TUNING.domestic.battleDrawPersonalBonus,
+      basePersonal: TUNING.domestic.battleDrawPersonalBonus,
+      killBonus: 0,
+      factionBonus: 0,
+      protagKills,
+    };
+  }
+  return { personalBonus: 0, basePersonal: 0, killBonus: 0, factionBonus: 0, protagKills };
+}
+
 export function applyBattleResultToState(state, battle) {
   const outcome = battle.outcome;
   if (!outcome) return { ending: null, report: null };
@@ -169,15 +199,24 @@ export function applyBattleResultToState(state, battle) {
   const evalGain = Math.max(1, Math.round(meritGain * noise * 0.78));
   state.protagonist.evaluation += evalGain;
 
-  if (outcome.winner === 'ally') {
-    report.personalGoldEarned = TUNING.domestic.battleWinPersonalBonus + protagKills * 5;
-    state.protagonist.personalGold += report.personalGoldEarned;
-    if (allySquad && state.factions[allySquad.factionId]) {
-      state.factions[allySquad.factionId].treasury += TUNING.domestic.battleWinFactionBonus;
-    }
-  } else if (outcome.winner === 'draw') {
-    report.personalGoldEarned = TUNING.domestic.battleDrawPersonalBonus;
-    state.protagonist.personalGold += report.personalGoldEarned;
+  const goldBonus = computeBattleGoldBonus(state, battle);
+  report.personalGoldEarned = goldBonus.personalBonus;
+  report.factionGoldEarned = goldBonus.factionBonus;
+  if (goldBonus.personalBonus > 0) {
+    state.protagonist.personalGold += goldBonus.personalBonus;
+    pushLog(
+      state,
+      `【勝利ボーナス】個人金 +${goldBonus.personalBonus}G（基本${goldBonus.basePersonal}G + 撃破${goldBonus.killBonus}G）`,
+      'good'
+    );
+  }
+  if (goldBonus.factionBonus > 0 && allySquad && state.factions[allySquad.factionId]) {
+    state.factions[allySquad.factionId].treasury += goldBonus.factionBonus;
+    pushLog(
+      state,
+      `【戦果報奨】勢力資金 +${goldBonus.factionBonus}G`,
+      'good'
+    );
   }
 
   // If a squad has zero alive generals left (all injured/captured), teleport to friendly capital to regroup
