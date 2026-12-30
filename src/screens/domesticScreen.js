@@ -21,7 +21,7 @@ import {
   tryUseMedicineOnSelf,
   tryDistributeItem,
   tryDistributeGold,
-  tryBuyEquipment,
+  tryBuyAndEquipEquipment,
   tryEquipFromBag,
   tryUnequipToBag,
   canRecruitWanderer,
@@ -33,6 +33,7 @@ export function mountDomesticScreen(root, app) {
   let feedback = '';
   let feedbackErr = false;
   let selectedEquipGenId = state.protagonist.generalId;
+  let pendingReplace = null; // { equipId, generalId } when target slots are full
 
   const render = () => {
     const rank = getProtagonistRankInfo(state);
@@ -150,9 +151,9 @@ export function mountDomesticScreen(root, app) {
                 ${atBase ? '<span class="badge badge-green">拠点ショップ利用可</span>' : '<span class="badge badge-red">野外・購入不可</span>'}
               </div>
               <p class="muted" style="margin:0;">
-                部位制限なしの自由${maxEqSlots}枠。能力上乗せ＋特殊効果が付与されます。戦闘中は購入不可。${
+                部位制限なしの自由${maxEqSlots}枠。空き枠があれば購入と同時に即装備され、満杯のときだけ入れ替え先を選択します。戦闘中は購入不可。${
                   distTargets.length > 0
-                    ? '対象武将を切り替えて部下・配下へ装備配布できます。'
+                    ? '対象武将を切り替えて部下・配下へ購入即装備できます。'
                     : '足軽組頭は自分の装備のみ管理可能（小隊長以上で部下へ配布解放）。'
                 }
               </p>
@@ -225,22 +226,26 @@ export function mountDomesticScreen(root, app) {
 
               <!-- MOBA Equipment Shop Grid -->
               <div style="border-top:1px solid var(--border-subtle);padding-top:8px;">
-                <div style="font-size:12px;font-weight:700;margin-bottom:6px;">拠点装備ショップ（能力＋特殊効果）</div>
+                <div style="font-size:12px;font-weight:700;margin-bottom:6px;">拠点装備ショップ（購入と同時に即装備／満杯時は入替選択）</div>
                 <div class="equip-shop-grid" id="equip-shop-grid">
-                  ${Object.values(EQUIPMENT_CATALOG)
-                    .map(
-                      (eq) => `
-                      <div class="equip-shop-item">
-                        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                          <strong>${eq.name}</strong>
-                          <button type="button" class="btn btn-sm btn-gold" style="min-height:26px;padding:3px 8px;font-size:11px;" data-buy-equip="${eq.id}" ${atBase ? '' : 'disabled'}>購入 ${eq.price}G</button>
+                  ${(() => {
+                    const targetFull = (equipTarget?.equipment?.length || 0) >= maxEqSlots;
+                    const buyBtnPrefix = targetFull ? '入替購入' : '購入・装備';
+                    return Object.values(EQUIPMENT_CATALOG)
+                      .map(
+                        (eq) => `
+                        <div class="equip-shop-item">
+                          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                            <strong>${eq.name}</strong>
+                            <button type="button" class="btn btn-sm btn-gold" style="min-height:26px;padding:3px 8px;font-size:11px;" data-buy-equip="${eq.id}" ${atBase ? '' : 'disabled'}>${buyBtnPrefix} ${eq.price}G</button>
+                          </div>
+                          <div style="font-size:11px;color:#9ed4ff;">${formatEqStats(eq.stats)}</div>
+                          <div style="font-size:10.5px;color:#ffe299;">${eq.effectLabel}</div>
                         </div>
-                        <div style="font-size:11px;color:#9ed4ff;">${formatEqStats(eq.stats)}</div>
-                        <div style="font-size:10.5px;color:#ffe299;">${eq.effectLabel}</div>
-                      </div>
-                    `
-                    )
-                    .join('')}
+                      `
+                      )
+                      .join('');
+                  })()}
                 </div>
               </div>
             </div>
@@ -330,6 +335,54 @@ export function mountDomesticScreen(root, app) {
             </div>
           </div>
         </div>
+        ${(() => {
+          if (!pendingReplace) return '';
+          const newEq = EQUIPMENT_CATALOG[pendingReplace.equipId];
+          const repGen = state.generals[pendingReplace.generalId];
+          if (!newEq || !repGen) return '';
+          const slots = repGen.equipment || [];
+          return `
+            <div class="modal-backdrop" id="equip-replace-modal">
+              <div class="modal-card" style="max-width:520px;">
+                <div class="modal-header">
+                  <h2>装備枠が満杯です（入れ替え選択）</h2>
+                  <button type="button" class="btn btn-sm btn-ghost" id="btn-close-replace">✕</button>
+                </div>
+                <div class="modal-body">
+                  <div class="equip-shop-item" style="border-color:var(--accent-gold);">
+                    <div><strong>購入予定: ${newEq.name}</strong> <span class="badge badge-gold">${newEq.price}G</span></div>
+                    <div style="font-size:11.5px;color:#9ed4ff;">${formatEqStats(newEq.stats)}</div>
+                    <div style="font-size:11px;color:#ffe299;">${newEq.effectLabel}</div>
+                  </div>
+                  <p class="muted" style="margin:0;">
+                    <strong>${repGen.name}</strong> のどの装備枠と入れ替えますか？（外した装備はバッグへ戻ります）
+                  </p>
+                  <div style="display:flex;flex-direction:column;gap:6px;">
+                    ${slots
+                      .map((oldId, idx) => {
+                        const oldEq = EQUIPMENT_CATALOG[oldId];
+                        return `
+                          <div class="general-row" style="justify-content:space-between;">
+                            <div class="general-meta">
+                              <strong>枠${idx + 1}: ${oldEq?.name || oldId}</strong>
+                              <span class="muted" style="font-size:11px;">${formatEqStats(oldEq?.stats)} / ${oldEq?.effectLabel || ''}</span>
+                            </div>
+                            <button type="button" class="btn btn-sm btn-gold" data-confirm-replace-slot="${idx}">
+                              枠${idx + 1}と入替 (${newEq.price}G)
+                            </button>
+                          </div>
+                        `;
+                      })
+                      .join('')}
+                  </div>
+                  <div class="modal-actions-row">
+                    <button type="button" class="btn btn-sm btn-ghost" id="btn-cancel-replace">キャンセル</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          `;
+        })()}
       </section>
     `;
 
@@ -414,13 +467,55 @@ export function mountDomesticScreen(root, app) {
 
     root.querySelectorAll('[data-buy-equip]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const res = tryBuyEquipment(state, btn.dataset.buyEquip);
-        feedbackErr = !res.ok;
-        feedback = res.ok ? `装備「${res.equipment.name}」を購入しました！` : res.error;
-        if (res.ok) { app.sfx.click(); app.autoSave(); }
+        const res = tryBuyAndEquipEquipment(state, btn.dataset.buyEquip, selectedEquipGenId);
+        if (res.ok) {
+          pendingReplace = null;
+          feedbackErr = false;
+          feedback = `「${res.equipment.name}」を購入し、${res.general.name} へ即装備しました${res.loyaltyGain ? `（配布忠誠+${res.loyaltyGain}）` : ''}！`;
+          app.sfx.levelup();
+          app.autoSave();
+        } else if (res.needsReplace) {
+          pendingReplace = { equipId: btn.dataset.buyEquip, generalId: selectedEquipGenId };
+          feedbackErr = false;
+          feedback = `${res.general.name} の装備枠が満杯です。入れ替える枠を選択してください。`;
+          app.sfx.click();
+        } else {
+          feedbackErr = true;
+          feedback = res.error;
+        }
         render();
       });
     });
+
+    const replaceModal = root.querySelector('#equip-replace-modal');
+    if (replaceModal && pendingReplace) {
+      const closeReplace = () => {
+        pendingReplace = null;
+        app.sfx.click();
+        render();
+      };
+      root.querySelector('#btn-close-replace')?.addEventListener('click', closeReplace);
+      root.querySelector('#btn-cancel-replace')?.addEventListener('click', closeReplace);
+      replaceModal.addEventListener('click', (e) => {
+        if (e.target === replaceModal) closeReplace();
+      });
+      root.querySelectorAll('[data-confirm-replace-slot]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const slotIdx = Number(btn.dataset.confirmReplaceSlot);
+          const res = tryBuyAndEquipEquipment(state, pendingReplace.equipId, pendingReplace.generalId, slotIdx);
+          pendingReplace = null;
+          feedbackErr = !res.ok;
+          feedback = res.ok
+            ? `枠${slotIdx + 1}の「${res.replacedEquipment?.name || ''}」と入れ替えて「${res.equipment.name}」を購入・装備しました${res.loyaltyGain ? `（配布忠誠+${res.loyaltyGain}）` : ''}！`
+            : res.error;
+          if (res.ok) {
+            app.sfx.levelup();
+            app.autoSave();
+          }
+          render();
+        });
+      });
+    }
 
     root.querySelectorAll('[data-equip-from-bag]').forEach((btn) => {
       btn.addEventListener('click', () => {

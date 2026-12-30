@@ -299,6 +299,117 @@ export function tryBuyEquipment(state, equipId) {
   return { ok: true, equipment: eq };
 }
 
+/**
+ * RS-0003 Req 3: Buy and immediately equip if target general has an open slot.
+ * If slots are full and replaceSlotIndex is omitted, returns { ok: false, needsReplace: true }
+ * without charging gold so the UI can prompt the player to pick a slot to replace.
+ */
+export function tryBuyAndEquipEquipment(state, equipId, targetGeneralId = null, replaceSlotIndex = null) {
+  if (!isAtAlliedBase(state)) {
+    return { ok: false, error: '装備の購入は味方拠点に滞在中のみ実行できます（戦闘中・野外は不可）。' };
+  }
+  const eq = EQUIPMENT_CATALOG[equipId];
+  if (!eq) return { ok: false, error: '不明な装備アイテムです。' };
+
+  const targetId = targetGeneralId || state.protagonist.generalId;
+  if (!canManageGeneralEquipment(state, targetId)) {
+    return { ok: false, error: '現在の階級ではこの武将の装備を購入・装着できません。' };
+  }
+  const gen = state.generals[targetId];
+  if (!gen) return { ok: false, error: '対象の武将が見つかりません。' };
+
+  const useFactionFund = state.mode === 'king';
+  const wallet = useFactionFund ? state.factions[state.playerFactionId].treasury : state.protagonist.personalGold;
+  if (wallet < eq.price) {
+    return { ok: false, error: `${useFactionFund ? '勢力資金' : '個人金'}が不足しています（必要 ${eq.price}G / 所持 ${wallet}G）` };
+  }
+
+  if (!Array.isArray(gen.equipment)) gen.equipment = [];
+  const maxSlots = TUNING.domestic.equipmentMaxSlots || 4;
+
+  // Slots full -> ask UI for replacement slot choice before charging gold
+  if (gen.equipment.length >= maxSlots) {
+    if (replaceSlotIndex === null || replaceSlotIndex === undefined) {
+      return {
+        ok: false,
+        needsReplace: true,
+        equipment: eq,
+        general: gen,
+        currentSlots: [...gen.equipment],
+      };
+    }
+    if (!Number.isInteger(replaceSlotIndex) || replaceSlotIndex < 0 || replaceSlotIndex >= gen.equipment.length) {
+      return { ok: false, error: '入れ替え先のスロットが不正です。' };
+    }
+    if (useFactionFund) {
+      state.factions[state.playerFactionId].treasury -= eq.price;
+    } else {
+      state.protagonist.personalGold -= eq.price;
+    }
+    const oldId = gen.equipment[replaceSlotIndex];
+    const oldEq = EQUIPMENT_CATALOG[oldId] || null;
+    if (!Array.isArray(state.protagonist.equipmentBag)) state.protagonist.equipmentBag = [];
+    state.protagonist.equipmentBag.push(oldId);
+    gen.equipment[replaceSlotIndex] = eq.id;
+    syncGeneralDerivedStats(gen, { keepHpRatio: true });
+
+    let loyaltyGain = 0;
+    if (!gen.isProtagonist) {
+      loyaltyGain = TUNING.domestic.equipmentDistributeLoyaltyGain || 6;
+      gen.loyalty = Math.min(100, (gen.loyalty ?? 60) + loyaltyGain);
+    }
+    pushLog(
+      state,
+      `【装備購入・入替】${gen.name} の「${oldEq?.name || oldId}」と入れ替えて「${eq.name}」を購入・装備（${useFactionFund ? '勢力' : '個人'} -${eq.price}G${loyaltyGain ? ` / 忠誠+${loyaltyGain}` : ''}）`,
+      'good'
+    );
+    return {
+      ok: true,
+      equippedImmediately: true,
+      replaced: true,
+      replacedSlotIndex: replaceSlotIndex,
+      replacedEquipment: oldEq,
+      equipment: eq,
+      general: gen,
+      loyaltyGain,
+    };
+  }
+
+  // Open slot available -> purchase and immediately equip!
+  if (useFactionFund) {
+    state.factions[state.playerFactionId].treasury -= eq.price;
+  } else {
+    state.protagonist.personalGold -= eq.price;
+  }
+  gen.equipment.push(eq.id);
+  syncGeneralDerivedStats(gen, { keepHpRatio: true });
+
+  let loyaltyGain = 0;
+  if (!gen.isProtagonist) {
+    loyaltyGain = TUNING.domestic.equipmentDistributeLoyaltyGain || 6;
+    gen.loyalty = Math.min(100, (gen.loyalty ?? 60) + loyaltyGain);
+    pushLog(
+      state,
+      `【装備購入・即配布】「${eq.name}」を購入し ${gen.name} へ即装備（${useFactionFund ? '勢力' : '個人'} -${eq.price}G / 忠誠+${loyaltyGain} → ${gen.loyalty}）`,
+      'good'
+    );
+  } else {
+    pushLog(
+      state,
+      `【装備購入・即装備】「${eq.name}」を購入し ${gen.name} へ即装備（${useFactionFund ? '勢力' : '個人'} -${eq.price}G）`,
+      'good'
+    );
+  }
+  return {
+    ok: true,
+    equippedImmediately: true,
+    replaced: false,
+    equipment: eq,
+    general: gen,
+    loyaltyGain,
+  };
+}
+
 export function tryEquipFromBag(state, generalId, equipId) {
   if (!isAtAlliedBase(state)) {
     return { ok: false, error: '装備の付け替え・配布は味方拠点に滞在中のみ実行できます。' };
