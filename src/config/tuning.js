@@ -46,8 +46,8 @@ export const TUNING = {
   field: {
     mapWidth: 2400,
     mapHeight: 1500,
-    baseSquadSpeed: 108,        // px/sec at 1x speed
-    roadSpeedMultiplier: 1.28,
+    baseSquadSpeed: 66,         // RS-0003 Req1: 108 -> 66 px/sec at 1x speed (-38.9%)
+    roadSpeedMultiplier: 1.22,  // RS-0003 Req1: 1.28 -> 1.22 (road 138.2 -> 80.5 px/sec)
     speedPresets: [0, 1, 2, 4], // Pause, 1x, 2x, 4x
     contactRadius: 42,          // distance between opposing squads to trigger battle
     baseInteractRadius: 56,     // distance to enter / capture a base
@@ -85,8 +85,8 @@ export const TUNING = {
     mageVsCavalryPenalty: 0.76, // 魔道は騎馬に弱い
     preferredTroopAtkBonus: 1.22,
     preferredTroopDefBonus: 1.15,
-    generalMoveSpeed: 118,
-    soldierMoveSpeed: 124,
+    generalMoveSpeed: 74,       // RS-0003 Req1: 118 -> 74 px/sec (-37.3%)
+    soldierMoveSpeed: 78,       // RS-0003 Req1: 124 -> 78 px/sec (-37.1%)
     protagonistSpeedBonus: 1.04,
     attackRangeMelee: 44,
     attackRangeSpear: 54,
@@ -155,7 +155,7 @@ export const TUNING = {
     // Tactical Order Retreat, Rearguard (殿) & Solo Escape
     retreat: {
       escapeEdgeMargin: 86,         // px from left or bottom edge = ally escape zone
-      retreatSpeedBoost: 1.08,
+      retreatSpeedBoost: 1.12,      // RS-0003 Req1: 1.08 -> 1.12 for clean retreat cadence at calmer speed
       disobeyHighAggression: 74,
       disobeyLowInt: 42,
       disobeyHighChance: 0.85,      // reckless low-int generals (e.g., Garrick) ignore retreat
