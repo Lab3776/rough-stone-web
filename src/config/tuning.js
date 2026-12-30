@@ -51,7 +51,7 @@ export const TUNING = {
     speedPresets: [0, 1, 2, 4], // Pause, 1x, 2x, 4x
     contactRadius: 42,          // distance between opposing squads to trigger battle
     baseInteractRadius: 56,     // distance to enter / capture a base
-    battleCooldownSec: 7.5,     // grace period after push/contact before same pair re-engages
+    // RS-0004 Req 1: battleCooldownSec removed; post-battle separation prevents chain battles
     // RS-0003 Req 2: Survivor-count x advance-intent push calculation (no winner-label hardcoding)
     pushPxPerNetUnit: 6.5,          // px pushed back per unit of net push force (push - opponentResist)
     pushMaxDist: 260,               // cap on pushback distance

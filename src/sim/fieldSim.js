@@ -236,8 +236,6 @@ export function applyFieldPush(state, sqA, sqB, options = {}) {
   sqA.vy = 0;
   sqB.vx = 0;
   sqB.vy = 0;
-  sqA.battleCooldownSec = fCfg.battleCooldownSec;
-  sqB.battleCooldownSec = fCfg.battleCooldownSec;
 
   if (state?.bases) {
     const nearA = findNearestBase(state, sqA.x, sqA.y, fCfg.baseInteractRadius);
@@ -307,8 +305,8 @@ function updateAiDecision(state, squad) {
   }
   const ratio = maxSoldiers > 0 ? alive.soldiers / maxSoldiers : 1;
 
-  // After being knocked back from battle, briefly regroup toward nearest allied base
-  if (squad.battleCooldownSec > 2.0 || ratio < 0.35) {
+  // If squad took heavy losses, regroup toward nearest allied base
+  if (ratio < 0.35) {
     let bestAllied = null;
     let bestD = Infinity;
     for (const b of Object.values(state.bases)) {
@@ -343,7 +341,6 @@ function updateAiDecision(state, squad) {
 
   for (const other of Object.values(state.squads)) {
     if (other.factionId === squad.factionId) continue;
-    if (other.battleCooldownSec > 0) continue;
     const oAlive = getSquadAliveCount(state, other);
     if (oAlive.generals <= 0) continue;
     const d = dist(squad.x, squad.y, other.x, other.y);
@@ -553,10 +550,6 @@ export function stepFieldSim(state, rawDt, callbacks = {}) {
     const alive = getSquadAliveCount(state, squad);
     if (alive.generals <= 0) continue;
 
-    if (squad.battleCooldownSec > 0) {
-      squad.battleCooldownSec = Math.max(0, squad.battleCooldownSec - dt);
-    }
-
     // If locked in AI-vs-AI skirmish, tick skirmish timer
     if (squad.inSkirmishWith) {
       const opp = state.squads[squad.inSkirmishWith];
@@ -620,16 +613,16 @@ export function stepFieldSim(state, rawDt, callbacks = {}) {
     }
   }
 
-  // 2) Contact detection between opposing squads
+  // 2) Contact detection between opposing squads (RS-0004 Req 1: no battleCooldown)
   for (let i = 0; i < allSquads.length; i++) {
     const a = allSquads[i];
-    if (a.battleCooldownSec > 0 || a.inSkirmishWith) continue;
+    if (a.inSkirmishWith) continue;
     if (getSquadAliveCount(state, a).generals <= 0) continue;
 
     for (let j = i + 1; j < allSquads.length; j++) {
       const b = allSquads[j];
       if (a.factionId === b.factionId) continue;
-      if (b.battleCooldownSec > 0 || b.inSkirmishWith) continue;
+      if (b.inSkirmishWith) continue;
       if (getSquadAliveCount(state, b).generals <= 0) continue;
 
       if (dist(a.x, a.y, b.x, b.y) <= TUNING.field.contactRadius) {

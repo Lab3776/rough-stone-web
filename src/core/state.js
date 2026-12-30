@@ -219,7 +219,6 @@ export function createSquadObject({ id, name, factionId, isPlayerSquad, x, y, ge
     stationedBaseId: baseId,
     generalIds: [...generalIds],
     order: 'auto', // 'auto' | 'attack' | 'defend'
-    battleCooldownSec: 0,
     aiTimerSec: 0.4,
     inSkirmishWith: null,
     skirmishTimerSec: 0,
