@@ -7,7 +7,7 @@
 import { TUNING } from '../config/tuning.js';
 import { pushLog, getSquadAliveCount } from '../core/state.js';
 import { applyGeneralLevelUp, syncGeneralDerivedStats, formatGainsText } from '../core/stats.js';
-import { applyFieldKnockback } from './fieldSim.js';
+import { applyFieldPush, captureSquadPushIntent } from './fieldSim.js';
 
 export function grantGeneralXp(state, general, xpAmount) {
   if (!general || general.status === 'dead') return [];
@@ -216,9 +216,22 @@ export function applyBattleResultToState(state, battle) {
     }
   }
 
-  // 2) Proportional directional knockback on the field map
+  // 2) RS-0003 Req 2: Survivor-count x advance-intent push resolution (unified across annihilation & timeout)
   if (allySquad && enemySquad) {
-    report.knockback = applyFieldKnockback(allySquad, enemySquad, outcome.pushRatio);
+    const isAllyRetreat =
+      outcome.reason === 'retreat' ||
+      outcome.reason === 'rearguard_retreat' ||
+      outcome.reason === 'solo_escape';
+    const intentA = battle.fieldIntentAlly ?? captureSquadPushIntent(state, allySquad, enemySquad);
+    const intentB = battle.fieldIntentEnemy ?? captureSquadPushIntent(state, enemySquad, allySquad);
+    report.knockback = applyFieldPush(state, allySquad, enemySquad, {
+      aliveA: outcome.allyAlive,
+      aliveB: outcome.enemyAlive,
+      intentA,
+      intentB,
+      retreatA: isAllyRetreat,
+      retreatB: false,
+    });
   }
 
   // 3) Personal spoils, Merit, decoupled Evaluation, and Retreat/Escape Consequences
@@ -288,9 +301,10 @@ export function applyBattleResultToState(state, battle) {
 
   const label =
     outcome.winner === 'ally' ? '勝利' : outcome.winner === 'enemy' ? '敗北' : '引き分け';
+  const fmtMove = (v) => (v > 0 ? `+${v}前進` : v < 0 ? `${v}押出` : '0維持');
   pushLog(
     state,
-    `【合戦結果:${label}】味方損耗${report.casualtiesAlly}兵 / 敵損耗${report.casualtiesEnemy}兵 / 後退(味方${report.knockback.distA}・敵${report.knockback.distB})`,
+    `【合戦結果:${label}】味方損耗${report.casualtiesAlly}兵 / 敵損耗${report.casualtiesEnemy}兵 / 押し合い(味方${fmtMove(report.knockback.signedMoveA ?? 0)}・敵${fmtMove(report.knockback.signedMoveB ?? 0)})`,
     outcome.winner === 'ally' ? 'good' : 'warn'
   );
 

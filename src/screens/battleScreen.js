@@ -11,7 +11,7 @@ import {
 } from '../sim/battleSim.js';
 import { STAT_KEYS, STAT_META } from '../core/stats.js';
 import { BattleRenderer } from '../render/battleRenderer.js';
-import { applyFieldKnockback } from '../sim/fieldSim.js';
+import { applyFieldPush } from '../sim/fieldSim.js';
 import { computeBattleGoldBonus, computeRetreatConsequences } from '../sim/battleResolution.js';
 
 export function mountBattleScreen(root, app) {
@@ -26,6 +26,8 @@ export function mountBattleScreen(root, app) {
   const battle = createBattleInstance(state, meta.allySquadId, meta.enemySquadId, {
     isMock: meta.isMock,
     fillFull55: meta.fillFull55,
+    allyIntent: meta.allyIntent || null,
+    enemyIntent: meta.enemyIntent || null,
   });
   // Attach for read-only inspection / FPS verification
   app.activeBattleSim = battle;
@@ -278,11 +280,15 @@ export function mountBattleScreen(root, app) {
     if (app.onBattleResolved) {
       app.onBattleResolved(battle);
     } else {
-      // Minimal Req 4 return before Req 5 reflection module is wired
       const ally = state.squads[meta.allySquadId];
       const enemy = state.squads[meta.enemySquadId];
       if (ally && enemy && !battle.isMock) {
-        applyFieldKnockback(ally, enemy, battle.outcome?.pushRatio || 0);
+        applyFieldPush(state, ally, enemy, {
+          aliveA: battle.outcome?.allyAlive ?? 0,
+          aliveB: battle.outcome?.enemyAlive ?? 0,
+          intentA: battle.fieldIntentAlly,
+          intentB: battle.fieldIntentEnemy,
+        });
       }
       state.activeBattle = null;
       app.activeBattleSim = null;

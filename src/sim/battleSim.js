@@ -290,6 +290,8 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
     enemySquadId,
     allyName: allySquad?.name || '味方軍',
     enemyName: enemySquad?.name || '敵軍',
+    fieldIntentAlly: options.allyIntent || null,
+    fieldIntentEnemy: options.enemyIntent || null,
     isMock: Boolean(options.isMock || options.fillFull55),
     order: 'auto', // 'auto' | 'attack' | 'defend'
     autoProtagonist: true,

@@ -63,39 +63,208 @@ export function isNearRoad(state, x, y) {
   return false;
 }
 
-export function applyFieldKnockback(sqA, sqB, pushRatioA = 0) {
-  // pushRatioA in [-1, +1]: >0 means sqA pushed sqB (so sqA recoils little, sqB recoils far)
+export function captureSquadPushIntent(state, squad, opponent) {
+  if (!squad || !opponent) {
+    return { intent: 0, dirX: 0, dirY: 0, targetX: null, targetY: null, targetBaseId: null };
+  }
+  const dxOpp = opponent.x - squad.x;
+  const dyOpp = opponent.y - squad.y;
+  const oppLen = Math.hypot(dxOpp, dyOpp);
+
+  // Active march order toward a point/base/enemy
+  if (squad.targetX !== null && squad.targetY !== null) {
+    const tdx = squad.targetX - squad.x;
+    const tdy = squad.targetY - squad.y;
+    const td = Math.hypot(tdx, tdy);
+    const targetBase = squad.targetBaseId ? state?.bases?.[squad.targetBaseId] : null;
+    const holdingOwnBase =
+      Boolean(targetBase) &&
+      targetBase.owner === squad.factionId &&
+      squad.stationedBaseId === targetBase.id &&
+      td <= TUNING.field.baseInteractRadius;
+
+    if (td > 10 && !holdingOwnBase) {
+      const dirX = tdx / td;
+      const dirY = tdy / td;
+      const axisX = oppLen >= 1 ? dxOpp / oppLen : dirX;
+      const axisY = oppLen >= 1 ? dyOpp / oppLen : dirY;
+      const intent = clamp(dirX * axisX + dirY * axisY, 0, 1);
+      return {
+        intent,
+        dirX,
+        dirY,
+        targetX: squad.targetX,
+        targetY: squad.targetY,
+        targetBaseId: squad.targetBaseId || null,
+      };
+    }
+  }
+
+  // Fallback to instantaneous field velocity if moving
+  const vLen = Math.hypot(squad.vx || 0, squad.vy || 0);
+  if (vLen > 1) {
+    const dirX = squad.vx / vLen;
+    const dirY = squad.vy / vLen;
+    const axisX = oppLen >= 1 ? dxOpp / oppLen : dirX;
+    const axisY = oppLen >= 1 ? dyOpp / oppLen : dirY;
+    const intent = clamp(dirX * axisX + dirY * axisY, 0, 1);
+    return { intent, dirX, dirY, targetX: null, targetY: null, targetBaseId: null };
+  }
+
+  // Stationary squad (e.g. defending a base): zero pushing intent -> holds position
+  return { intent: 0, dirX: 0, dirY: 0, targetX: null, targetY: null, targetBaseId: null };
+}
+
+function normalizeIntentInput(raw) {
+  if (typeof raw === 'number') {
+    return { intent: clamp(raw, 0, 1), dirX: 0, dirY: 0, targetX: null, targetY: null };
+  }
+  if (raw && typeof raw === 'object') {
+    return {
+      intent: clamp(Number(raw.intent) || 0, 0, 1),
+      dirX: Number(raw.dirX) || 0,
+      dirY: Number(raw.dirY) || 0,
+      targetX: raw.targetX ?? null,
+      targetY: raw.targetY ?? null,
+    };
+  }
+  return { intent: 0, dirX: 0, dirY: 0, targetX: null, targetY: null };
+}
+
+/**
+ * RS-0003 Req 2: Unified survivor-count x advance-intent push calculation.
+ * Never branches on winner/loser label or timeout vs annihilation.
+ * - Attacking/advancing squads push harder with more surviving units (push = alive * intent).
+ * - Stationary defending squads have intent=0 (push=0): they stay put on their base unless
+ *   the attacker's push force exceeds the defender's surviving resistance.
+ * - If defender annihilates attacker (attacker alive=0), attacker push=0 -> defender moves 0px.
+ */
+export function applyFieldPush(state, sqA, sqB, options = {}) {
+  const fCfg = TUNING.field;
+  const intentObjA = normalizeIntentInput(options.intentA ?? captureSquadPushIntent(state, sqA, sqB));
+  const intentObjB = normalizeIntentInput(options.intentB ?? captureSquadPushIntent(state, sqB, sqA));
+  const retreatA = Boolean(options.retreatA);
+  const retreatB = Boolean(options.retreatB);
+
+  const cA = Math.max(0, Number(options.aliveA ?? getSquadAliveCount(state, sqA).total));
+  const cB = Math.max(0, Number(options.aliveB ?? getSquadAliveCount(state, sqB).total));
+  const iA = retreatA ? 0 : intentObjA.intent;
+  const iB = retreatB ? 0 : intentObjB.intent;
+
+  // Axis points from A toward B
   let dx = sqB.x - sqA.x;
   let dy = sqB.y - sqA.y;
   let len = Math.hypot(dx, dy);
-  if (len < 1) {
-    dx = 1;
-    dy = -0.5;
-    len = Math.hypot(dx, dy);
+  let nx, ny;
+  if (len >= 1) {
+    nx = dx / len;
+    ny = dy / len;
+  } else if (Math.hypot(intentObjA.dirX, intentObjA.dirY) > 0.1) {
+    nx = intentObjA.dirX;
+    ny = intentObjA.dirY;
+  } else if (Math.hypot(intentObjB.dirX, intentObjB.dirY) > 0.1) {
+    nx = -intentObjB.dirX;
+    ny = -intentObjB.dirY;
+  } else {
+    nx = 0.8944;
+    ny = -0.4472;
   }
-  const nx = dx / len;
-  const ny = dy / len;
 
-  const minD = TUNING.field.knockbackMinDist;
-  const maxD = TUNING.field.knockbackMaxDist;
-  const tA = clamp((1 - pushRatioA) * 0.5, 0, 1); // higher when A lost
-  const tB = clamp((1 + pushRatioA) * 0.5, 0, 1); // higher when B lost
-  const distA = minD + (maxD - minD) * tA;
-  const distB = minD + (maxD - minD) * tB;
+  const pushA = cA * iA;
+  const pushB = cB * iB;
+  const resistA = cA;
+  const resistB = cB;
 
-  sqA.x = clamp(sqA.x - nx * distA, 48, TUNING.field.mapWidth - 48);
-  sqA.y = clamp(sqA.y - ny * distA, 48, TUNING.field.mapHeight - 48);
-  sqB.x = clamp(sqB.x + nx * distB, 48, TUNING.field.mapWidth - 48);
-  sqB.y = clamp(sqB.y + ny * distB, 48, TUNING.field.mapHeight - 48);
+  const netPushOnB = Math.max(0, pushA - resistB);
+  const netPushOnA = Math.max(0, pushB - resistA);
 
-  sqA.targetX = null;
-  sqA.targetY = null;
-  sqB.targetX = null;
-  sqB.targetY = null;
-  sqA.battleCooldownSec = TUNING.field.battleCooldownSec;
-  sqB.battleCooldownSec = TUNING.field.battleCooldownSec;
+  const computeSignedMove = (selfRetreat, selfIntent, selfAlive, oppAlive, selfPush, oppResist, netAgainstSelf, netBySelf, selfSq, selfIntentObj) => {
+    if (selfRetreat) {
+      return -(fCfg.retreatPullbackDist + clamp(netAgainstSelf * fCfg.pushPxPerNetUnit * 0.5, 0, fCfg.pushMaxDist * 0.5));
+    }
+    if (netAgainstSelf > 0) {
+      return -clamp(netAgainstSelf * fCfg.pushPxPerNetUnit, 0, fCfg.pushMaxDist);
+    }
+    if (netBySelf > 0 && selfIntent > 0) {
+      let adv = clamp(netBySelf * fCfg.pushAdvancePxPerNetUnit, 0, fCfg.pushMaxAdvanceDist);
+      if (selfIntentObj.targetX !== null && selfIntentObj.targetY !== null) {
+        const remToTarget = dist(selfSq.x, selfSq.y, selfIntentObj.targetX, selfIntentObj.targetY);
+        adv = Math.min(adv, remToTarget);
+      }
+      return adv;
+    }
+    // Advancing squad that failed to break a surviving opponent rebounds away cleanly;
+    // stationary squad (selfIntent === 0) NEVER moves on its own!
+    if (selfIntent > 0 && selfAlive > 0 && oppAlive > 0) {
+      const deficit = Math.max(0, oppResist - selfPush);
+      const rebound = clamp(fCfg.pushReboundBaseDist + deficit * fCfg.pushReboundPxPerUnit, 0, fCfg.pushMaxReboundDist);
+      return -(selfIntent * rebound);
+    }
+    return 0;
+  };
 
-  return { distA: Math.round(distA), distB: Math.round(distB) };
+  const moveA = computeSignedMove(retreatA, iA, cA, cB, pushA, resistB, netPushOnA, netPushOnB, sqA, intentObjA);
+  const moveB = computeSignedMove(retreatB, iB, cB, cA, pushB, resistA, netPushOnB, netPushOnA, sqB, intentObjB);
+
+  const prevAx = sqA.x;
+  const prevAy = sqA.y;
+  const prevBx = sqB.x;
+  const prevBy = sqB.y;
+
+  sqA.x = clamp(sqA.x + nx * moveA, 48, fCfg.mapWidth - 48);
+  sqA.y = clamp(sqA.y + ny * moveA, 48, fCfg.mapHeight - 48);
+  sqB.x = clamp(sqB.x - nx * moveB, 48, fCfg.mapWidth - 48);
+  sqB.y = clamp(sqB.y - ny * moveB, 48, fCfg.mapHeight - 48);
+
+  const movedA = Math.hypot(sqA.x - prevAx, sqA.y - prevAy);
+  const movedB = Math.hypot(sqB.x - prevBx, sqB.y - prevBy);
+
+  // Clear march order if pushed back or rebounded; preserve march order if advancing forward
+  if (moveA <= 0) {
+    sqA.targetX = null;
+    sqA.targetY = null;
+    sqA.targetBaseId = null;
+    sqA.targetSquadId = null;
+  }
+  if (moveB <= 0) {
+    sqB.targetX = null;
+    sqB.targetY = null;
+    sqB.targetBaseId = null;
+    sqB.targetSquadId = null;
+  }
+  sqA.vx = 0;
+  sqA.vy = 0;
+  sqB.vx = 0;
+  sqB.vy = 0;
+  sqA.battleCooldownSec = fCfg.battleCooldownSec;
+  sqB.battleCooldownSec = fCfg.battleCooldownSec;
+
+  if (state?.bases) {
+    const nearA = findNearestBase(state, sqA.x, sqA.y, fCfg.baseInteractRadius);
+    const nearB = findNearestBase(state, sqB.x, sqB.y, fCfg.baseInteractRadius);
+    sqA.stationedBaseId = nearA ? nearA.id : null;
+    sqB.stationedBaseId = nearB ? nearB.id : null;
+  }
+
+  return {
+    distA: Math.round(movedA),
+    distB: Math.round(movedB),
+    signedMoveA: Math.round(moveA),
+    signedMoveB: Math.round(moveB),
+    pushA: Number(pushA.toFixed(1)),
+    pushB: Number(pushB.toFixed(1)),
+    netPushOnA: Number(netPushOnA.toFixed(1)),
+    netPushOnB: Number(netPushOnB.toFixed(1)),
+    intentA: Number(iA.toFixed(2)),
+    intentB: Number(iB.toFixed(2)),
+  };
+}
+
+// Backwards-compatible alias
+export function applyFieldKnockback(sqA, sqB, pushRatioA = 0, state = null) {
+  const estA = Math.max(0, Math.round(25 * (1 + clamp(pushRatioA, -1, 1))));
+  const estB = Math.max(0, Math.round(25 * (1 - clamp(pushRatioA, -1, 1))));
+  return applyFieldPush(state, sqA, sqB, { aliveA: estA, aliveB: estB, intentA: 1, intentB: 1 });
 }
 
 function getSquadCombatPower(state, squad) {
@@ -215,15 +384,24 @@ function resolveAiSkirmish(state, sqA, sqB) {
   applyLoss(sqA, damageToA);
   applyLoss(sqB, damageToB);
 
-  applyFieldKnockback(sqA, sqB, pushRatioA);
+  const aliveA = getSquadAliveCount(state, sqA).total;
+  const aliveB = getSquadAliveCount(state, sqB).total;
+  applyFieldPush(state, sqA, sqB, {
+    aliveA,
+    aliveB,
+    intentA: sqA.skirmishIntent || captureSquadPushIntent(state, sqA, sqB),
+    intentB: sqB.skirmishIntent || captureSquadPushIntent(state, sqB, sqA),
+  });
   sqA.inSkirmishWith = null;
   sqB.inSkirmishWith = null;
   sqA.skirmishTimerSec = 0;
   sqB.skirmishTimerSec = 0;
+  sqA.skirmishIntent = null;
+  sqB.skirmishIntent = null;
 
-  const winner = pushRatioA >= 0 ? sqA : sqB;
-  const loser = pushRatioA >= 0 ? sqB : sqA;
-  pushLog(state, `【各地の戦況】${winner.name} が ${loser.name} を押し返した！`, 'warn');
+  const winner = aliveA >= aliveB ? sqA : sqB;
+  const loser = aliveA >= aliveB ? sqB : sqA;
+  pushLog(state, `【各地の戦況】${winner.name}（残${Math.max(aliveA, aliveB)}）と ${loser.name}（残${Math.min(aliveA, aliveB)}）が交戦！`, 'warn');
 }
 
 function stepBaseCaptures(state, dt, callbacks) {
@@ -465,10 +643,14 @@ export function stepFieldSim(state, rawDt, callbacks = {}) {
             enemySquadId: enemy.id,
             locationX: (ally.x + enemy.x) * 0.5,
             locationY: (ally.y + enemy.y) * 0.5,
+            allyIntent: captureSquadPushIntent(state, ally, enemy),
+            enemyIntent: captureSquadPushIntent(state, enemy, ally),
           };
           return events;
         } else {
           // Autonomous off-protagonist AI-vs-AI skirmish!
+          a.skirmishIntent = captureSquadPushIntent(state, a, b);
+          b.skirmishIntent = captureSquadPushIntent(state, b, a);
           a.inSkirmishWith = b.id;
           b.inSkirmishWith = a.id;
           a.skirmishTimerSec = 0;

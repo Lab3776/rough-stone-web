@@ -51,9 +51,16 @@ export const TUNING = {
     speedPresets: [0, 1, 2, 4], // Pause, 1x, 2x, 4x
     contactRadius: 42,          // distance between opposing squads to trigger battle
     baseInteractRadius: 56,     // distance to enter / capture a base
-    battleCooldownSec: 7.5,     // grace period after knockback before same pair re-engages
-    knockbackMinDist: 65,       // winner / pusher slight recoil
-    knockbackMaxDist: 300,      // loser / pushed-back strong recoil
+    battleCooldownSec: 7.5,     // grace period after push/contact before same pair re-engages
+    // RS-0003 Req 2: Survivor-count x advance-intent push calculation (no winner-label hardcoding)
+    pushPxPerNetUnit: 6.5,          // px pushed back per unit of net push force (push - opponentResist)
+    pushMaxDist: 260,               // cap on pushback distance
+    pushAdvancePxPerNetUnit: 1.6,   // forward follow-through px per net force for an advancing squad
+    pushMaxAdvanceDist: 56,         // cap on forward follow-through
+    pushReboundBaseDist: 34,        // separation rebound when an advancing squad fails to overcome defender
+    pushReboundPxPerUnit: 2.4,      // additional rebound when repelled by superior numbers
+    pushMaxReboundDist: 110,        // cap on failed-attack rebound
+    retreatPullbackDist: 120,       // explicit pullback distance when squad ordered tactical retreat / solo escape
     aiThinkIntervalSec: 0.65,   // AI world squad decision cadence
     aiAutoBattleResolveSec: 2.2,// duration of off-screen AI-vs-AI skirmish ticks
     baseCaptureRatePerSec: 24,  // progress % per second when unopposed squad sits on enemy/neutral base
