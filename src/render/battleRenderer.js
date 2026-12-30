@@ -150,6 +150,29 @@ export class BattleRenderer {
     ctx.fillText('◀ 撤退・離脱ライン（左端／下端へ逃げると離脱）', m + 12, H - m + 22);
     ctx.restore();
 
+    // Top-Right Enemy Escape Zone (shown when defending enemy retreats)
+    if (battle?.enemyRetreating) {
+      const ePulse = 0.22 + 0.12 * Math.sin(performance.now() * 0.009);
+      ctx.save();
+      ctx.fillStyle = `rgba(255, 136, 86, ${ePulse})`;
+      ctx.fillRect(W - m, 12, m - 12, H - 24);
+      ctx.fillRect(12, 12, W - m - 12, m - 12);
+      ctx.strokeStyle = '#ff9c66';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([12, 8]);
+      ctx.beginPath();
+      ctx.moveTo(12, m);
+      ctx.lineTo(W - m, m);
+      ctx.lineTo(W - m, H - 12);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = 'bold 13px "Segoe UI", sans-serif';
+      ctx.fillStyle = '#ffd1b3';
+      ctx.textAlign = 'right';
+      ctx.fillText('敵守備隊 撤退ライン（上端／右端へ離脱） ▶', W - m - 12, m - 10);
+      ctx.restore();
+    }
+
     // Bottom-Left Ally Banner Marker & Top-Right Enemy Banner Marker
     this._drawCampBanner(ctx, 130, H - 120, TUNING.visuals.allyOutlineColor, '味方本陣（左下）');
     this._drawCampBanner(ctx, W - 130, 120, TUNING.visuals.enemyOutlineColor, '敵本陣（右上）');

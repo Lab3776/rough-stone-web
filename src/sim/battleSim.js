@@ -8,6 +8,7 @@
 
 import { TUNING } from '../config/tuning.js';
 import { TROOP_TYPES } from '../data/worldData.js';
+import { evaluateBaseDefenseRetreat } from './defenseRetreat.js';
 import {
   computeGeneralDerivedStats,
   computeSoldierStatsForGeneral,
@@ -286,6 +287,8 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
   spawnSquad(enemySquad, 'enemy', Boolean(options.fillFull55));
 
   const protagUnit = units.find((u) => u.isProtagonist) || units.find((u) => u.side === 'ally' && u.isGeneral) || null;
+  const initialAllyCount = units.filter((u) => u.side === 'ally').length;
+  const initialEnemyCount = units.filter((u) => u.side === 'enemy').length;
 
   return {
     allySquadId,
@@ -294,8 +297,12 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
     enemyName: enemySquad?.name || '敵軍',
     fieldIntentAlly: options.allyIntent || null,
     fieldIntentEnemy: options.enemyIntent || null,
+    allyDefendingBase: Boolean(options.allyIntent?.isBaseDefending),
+    enemyDefendingBase: Boolean(options.enemyIntent?.isBaseDefending),
+    initialAllyCount,
+    initialEnemyCount,
     isMock: Boolean(options.isMock || options.fillFull55),
-    order: 'auto', // 'auto' | 'attack' | 'defend'
+    order: 'auto', // 'auto' | 'attack' | 'defend' | 'retreat'
     autoProtagonist: true,
     manualOverrideTimer: 0,
     timeRemaining: TUNING.battle.durationSec,
@@ -329,6 +336,10 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
     retreatIgnoredGenerals: [],
     escapedAllyCount: 0,
     escapedAllyGenerals: [],
+    escapedEnemyCount: 0,
+    escapedEnemyGenerals: [],
+    enemyRetreating: false,
+    enemyRetreatDecision: null,
     pursuitCasualties: 0,
     rearguardPerformed: false,
     rearguardSavedCount: 0,
@@ -565,6 +576,11 @@ function isOnField(u) {
 export function isInAllyEscapeZone(x, y) {
   const m = TUNING.battle.retreat.escapeEdgeMargin;
   return x <= m || y >= TUNING.battle.arenaHeight - m;
+}
+
+export function isInEnemyEscapeZone(x, y) {
+  const m = TUNING.battle.retreat.escapeEdgeMargin;
+  return x >= TUNING.battle.arenaWidth - m || y <= m;
 }
 
 function findNearestEnemy(battle, unit, maxSearch = Infinity) {
@@ -1049,10 +1065,17 @@ function checkMidBattleDefection(battle) {
       u.shoutText = '見限った！寝返るぞ！';
       u.shoutTimer = 3.2;
       // Soldiers led by this general follow their general's new outline color!
+      let movedUnits = 1;
       for (const s of battle.units) {
         if (s.alive && s.leaderUid === u.uid) {
           s.side = newSide;
+          movedUnits++;
         }
+      }
+      if (newSide === 'enemy') {
+        battle.initialEnemyCount = (battle.initialEnemyCount || 0) + movedUnits;
+      } else {
+        battle.initialAllyCount = (battle.initialAllyCount || 0) + movedUnits;
       }
       battle.defectedGenerals.push({
         generalId: u.generalId,
@@ -1128,6 +1151,44 @@ export function stepBattleSim(battle, rawDt) {
     ally: computeTeamAnchors(battle, 'ally'),
     enemy: computeTeamAnchors(battle, 'enemy'),
   };
+
+  // RS-0004 Req 3: Enemy base defender evaluates tactical retreat by personality & intelligence
+  if (
+    battle.enemyDefendingBase &&
+    !battle.enemyRetreating &&
+    battle.elapsedSec >= (TUNING.field.defenseRetreat?.minBattleElapsedSec ?? 1.5)
+  ) {
+    const enemyCmd = battle.units.find((u) => isOnField(u) && u.side === 'enemy' && u.isGeneral);
+    if (enemyCmd) {
+      let curEnemyAlive = 0;
+      let curAllyAlive = 0;
+      for (const u of battle.units) {
+        if (!u.alive) continue;
+        if (u.side === 'enemy') curEnemyAlive++;
+        else curAllyAlive++;
+      }
+      const evalRes = evaluateBaseDefenseRetreat({
+        commander: enemyCmd,
+        aliveCount: curEnemyAlive,
+        initialCount: battle.initialEnemyCount,
+        hpRatio: enemyCmd.maxHp > 0 ? enemyCmd.hp / enemyCmd.maxHp : 0,
+        attackerAlive: curAllyAlive,
+      });
+      if (evalRes.shouldRetreat) {
+        battle.enemyRetreating = true;
+        battle.enemyRetreatDecision = {
+          ...evalRes,
+          elapsedSec: Number(battle.elapsedSec.toFixed(2)),
+          aliveAtDecision: curEnemyAlive,
+          initialCount: battle.initialEnemyCount,
+          attackerAliveAtDecision: curAllyAlive,
+        };
+        enemyCmd.shoutText = 'これ以上の損耗は愚策…拠点を放棄し撤退する！';
+        enemyCmd.shoutTimer = 3.2;
+        addPopup(battle, enemyCmd.x, enemyCmd.y - 62, `${enemyCmd.name} 拠点撤退決断!`, '#ffaa55', 1.35);
+      }
+    }
+  }
 
   // Check retreat-ignore rolls for allied AI generals when order === 'retreat'
   // Only extreme outliers (isOutlierGeneral) can ignore orders!
@@ -1229,7 +1290,20 @@ export function stepBattleSim(battle, rawDt) {
     }
 
     // Determine effective order for this unit (respecting general personality!)
-    let effectiveOrder = u.side === 'ally' ? battle.order : 'auto';
+    let effectiveOrder =
+      u.side === 'ally'
+        ? battle.order
+        : battle.enemyRetreating
+        ? 'retreat'
+        : battle.enemyDefendingBase
+        ? 'defend'
+        : 'auto';
+    if (effectiveOrder === 'defend' && u.side === 'enemy' && battle.enemyDefendingBase) {
+      const leader = u.isGeneral ? u : unitByUid.get(u.leaderUid);
+      if (leader && isOutlierGeneral(leader)) {
+        effectiveOrder = 'attack';
+      }
+    }
     if (effectiveOrder === 'retreat' && u.side === 'ally') {
       const leader = u.isGeneral ? u : unitByUid.get(u.leaderUid);
       if (leader && leader.retreatIgnored) {
@@ -1284,6 +1358,34 @@ export function stepBattleSim(battle, rawDt) {
             }
           }
         }
+      }
+      continue;
+    }
+
+    // RS-0004 Req 3: Enemy Base Defender Retreat execution -> sprint to top-right enemy escape edge!
+    if (effectiveOrder === 'retreat' && u.side === 'enemy') {
+      const distRight = TUNING.battle.arenaWidth - u.x;
+      const distTop = u.y;
+      // Bias slightly toward whichever top/right escape edge is closer for crisp evacuation
+      const escX = distRight <= distTop * 1.25 ? TUNING.battle.arenaWidth - 20 : Math.min(TUNING.battle.arenaWidth - 24, u.x + 180);
+      const escY = distTop <= distRight * 1.25 ? 20 : Math.max(24, u.y - 180);
+      const dx = escX - u.x;
+      const dy = escY - u.y;
+      const d = Math.max(1, Math.hypot(dx, dy));
+      const spd = u.speed * TUNING.battle.retreat.retreatSpeedBoost;
+      u.vx = (dx / d) * spd;
+      u.vy = (dy / d) * spd;
+      u.x = clamp(u.x + u.vx * dt, 30, TUNING.battle.arenaWidth - 30);
+      u.y = clamp(u.y + u.vy * dt, 30, TUNING.battle.arenaHeight - 30);
+      u.facingX = 1;
+
+      if (isInEnemyEscapeZone(u.x, u.y)) {
+        u.escaped = true;
+        u.vx = 0;
+        u.vy = 0;
+        battle.escapedEnemyCount += 1;
+        if (u.isGeneral) battle.escapedEnemyGenerals.push(u.name);
+        addPopup(battle, u.x - 26, u.y + 28, u.isGeneral ? `${u.name} 撤退!` : '撤退', '#ffba75', u.isGeneral ? 1.15 : 0.85);
       }
       continue;
     }
@@ -1720,6 +1822,14 @@ export function stepBattleSim(battle, rawDt) {
     }
   }
 
+  // RS-0004 Req 3: Enemy base defender completed tactical retreat off battlefield
+  if (battle.enemyRetreating && enemyOnField === 0) {
+    battle.pushGauge = Math.max(battle.pushGauge, 55);
+    const reason = enemyAliveTotal > 0 ? 'enemy_retreat' : 'annihilation';
+    finalizeBattleOutcome(battle, allyAliveTotal, enemyAliveTotal, reason);
+    return;
+  }
+
   if (allyOnField === 0 || enemyOnField === 0 || battle.timeRemaining <= 0) {
     finalizeBattleOutcome(battle, allyAliveTotal, enemyAliveTotal);
   }
@@ -1732,6 +1842,9 @@ function finalizeBattleOutcome(battle, allyCount, enemyCount, forcedReason = nul
   if (forcedReason === 'retreat' || forcedReason === 'rearguard_retreat' || forcedReason === 'solo_escape') {
     winner = 'enemy';
     reason = forcedReason;
+  } else if (forcedReason === 'enemy_retreat') {
+    winner = 'ally';
+    reason = 'enemy_retreat';
   } else if (enemyCount === 0 && allyCount > 0) {
     winner = 'ally';
     reason = 'annihilation';
@@ -1799,6 +1912,10 @@ function finalizeBattleOutcome(battle, allyCount, enemyCount, forcedReason = nul
     defectedGenerals: [...battle.defectedGenerals],
     escapedAllyCount: battle.escapedAllyCount || 0,
     escapedAllyGenerals: [...(battle.escapedAllyGenerals || [])],
+    escapedEnemyCount: battle.escapedEnemyCount || 0,
+    escapedEnemyGenerals: [...(battle.escapedEnemyGenerals || [])],
+    enemyRetreated: reason === 'enemy_retreat',
+    enemyRetreatDecision: battle.enemyRetreatDecision ? { ...battle.enemyRetreatDecision } : null,
     pursuitCasualties: battle.pursuitCasualties || 0,
     retreatIgnoredGenerals: [...(battle.retreatIgnoredGenerals || [])],
     rearguardPerformed: Boolean(battle.rearguardPerformed),

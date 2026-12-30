@@ -56,6 +56,19 @@ export const TUNING = {
     pushPxPerUnit: 4.0,             // px displaced per surviving unit (25v24 -> 96px & 100px, ~236px apart)
     pushMinSeparationMargin: 8,     // safety buffer above contactRadius (42+8=50px) if both survive and still overlap
     retreatPullbackDist: 140,       // explicit pullback distance when a squad retreats / leaves a base
+    // RS-0004 Req 3: Base defense pushback & defender retreat decision (personality + intelligence)
+    baseDefenseFixed: 60,           // slightly above max 55: ((60 + defAlive) - atkAlive) * pushPxPerUnit (1 vs 55 -> 6*4 = 24px)
+    defenseRetreat: {
+      baseThreshold: 0.36,          // baseline remaining ratio to retreat when disadvantaged
+      intWeight: 0.24,              // high intelligence -> retreats earlier to preserve squad
+      aggWeight: 0.22,              // high aggression -> holds near annihilation
+      minThreshold: 0.08,           // aggressive low-int floor (e.g. Kael/Garrick: 8%)
+      maxThreshold: 0.60,           // wise calm ceiling (e.g. Shuren: ~55%)
+      outnumberedOddsStart: 1.5,    // odds ratio above which wise commanders withdraw even earlier
+      outnumberedIntBonusMax: 0.22, // max extra threshold for high-int commanders facing overwhelming odds
+      disadvantageRatio: 1.15,      // attacker force advantage threshold for defender to consider retreat
+      minBattleElapsedSec: 1.5,     // minimum combat time before AI defender evaluates retreat
+    },
     aiThinkIntervalSec: 0.65,   // AI world squad decision cadence
     aiAutoBattleResolveSec: 2.2,// duration of off-screen AI-vs-AI skirmish ticks
     baseCaptureRatePerSec: 24,  // progress % per second when unopposed squad sits on enemy/neutral base

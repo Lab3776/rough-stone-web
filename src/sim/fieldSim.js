@@ -11,6 +11,7 @@ import { getSquadAliveCount, getFactionBaseCount, pushLog } from '../core/state.
 import { computeSoldierStatsForGeneral } from '../core/stats.js';
 import { processPeriodicIncome } from './domesticSim.js';
 import { stepProtagonistDaily, checkLordOrderCompletion } from './protagonistSim.js';
+import { evaluateBaseDefenseRetreat } from './defenseRetreat.js';
 
 export function dist(x1, y1, x2, y2) {
   return Math.hypot(x2 - x1, y2 - y1);
@@ -63,9 +64,47 @@ export function isNearRoad(state, x, y) {
   return false;
 }
 
+export function getSquadDefendingBase(state, squad) {
+  if (!state?.bases || !squad) return null;
+  const nearBase = findNearestBase(state, squad.x, squad.y, TUNING.field.baseInteractRadius);
+  if (!nearBase || nearBase.owner !== squad.factionId) return null;
+  const hasMoveTarget =
+    squad.targetX !== null &&
+    squad.targetY !== null &&
+    dist(squad.x, squad.y, squad.targetX, squad.targetY) > 6;
+  if (hasMoveTarget) return null;
+  return nearBase;
+}
+
 export function captureSquadPushIntent(state, squad, opponent) {
   if (!squad) {
-    return { intent: 0, isMoving: false, dirX: 0, dirY: 0, targetX: null, targetY: null, targetBaseId: null };
+    return {
+      intent: 0,
+      isMoving: false,
+      isBaseDefending: false,
+      defendingBaseId: null,
+      dirX: 0,
+      dirY: 0,
+      targetX: null,
+      targetY: null,
+      targetBaseId: null,
+    };
+  }
+
+  // RS-0004 Req 3: Defending squad = within own faction's base radius with no move target
+  const defBase = getSquadDefendingBase(state, squad);
+  if (defBase) {
+    return {
+      intent: 0,
+      isMoving: false,
+      isBaseDefending: true,
+      defendingBaseId: defBase.id,
+      dirX: 0,
+      dirY: 0,
+      targetX: null,
+      targetY: null,
+      targetBaseId: null,
+    };
   }
 
   // Active march order toward a point / base / squad
@@ -73,19 +112,14 @@ export function captureSquadPushIntent(state, squad, opponent) {
     const tdx = squad.targetX - squad.x;
     const tdy = squad.targetY - squad.y;
     const td = Math.hypot(tdx, tdy);
-    const targetBase = squad.targetBaseId ? state?.bases?.[squad.targetBaseId] : null;
-    const holdingOwnBase =
-      Boolean(targetBase) &&
-      targetBase.owner === squad.factionId &&
-      squad.stationedBaseId === targetBase.id &&
-      td <= 10;
-
-    if (td > 6 && !holdingOwnBase) {
+    if (td > 6) {
       const dirX = tdx / td;
       const dirY = tdy / td;
       return {
         intent: 1,
         isMoving: true,
+        isBaseDefending: false,
+        defendingBaseId: null,
         dirX,
         dirY,
         targetX: squad.targetX,
@@ -101,6 +135,8 @@ export function captureSquadPushIntent(state, squad, opponent) {
     return {
       intent: 1,
       isMoving: true,
+      isBaseDefending: false,
+      defendingBaseId: null,
       dirX: squad.vx / vLen,
       dirY: squad.vy / vLen,
       targetX: null,
@@ -109,23 +145,50 @@ export function captureSquadPushIntent(state, squad, opponent) {
     };
   }
 
-  // Stationary squad
-  return { intent: 0, isMoving: false, dirX: 0, dirY: 0, targetX: null, targetY: null, targetBaseId: null };
+  // Stationary squad in open field
+  return {
+    intent: 0,
+    isMoving: false,
+    isBaseDefending: false,
+    defendingBaseId: null,
+    dirX: 0,
+    dirY: 0,
+    targetX: null,
+    targetY: null,
+    targetBaseId: null,
+  };
 }
 
 function normalizeIntentInput(raw) {
   if (typeof raw === 'number') {
     const clamped = clamp(raw, 0, 1);
-    return { intent: clamped, isMoving: clamped > 0.05, dirX: 0, dirY: 0, targetX: null, targetY: null, targetBaseId: null };
+    return {
+      intent: clamped,
+      isMoving: clamped > 0.05,
+      isBaseDefending: false,
+      defendingBaseId: null,
+      dirX: 0,
+      dirY: 0,
+      targetX: null,
+      targetY: null,
+      targetBaseId: null,
+    };
   }
   if (raw && typeof raw === 'object') {
     const dx = Number(raw.dirX) || 0;
     const dy = Number(raw.dirY) || 0;
     const dLen = Math.hypot(dx, dy);
-    const isMoving = raw.isMoving !== undefined ? Boolean(raw.isMoving) : (dLen > 0.05 || (Number(raw.intent) || 0) > 0.05);
+    const isBaseDefending = Boolean(raw.isBaseDefending);
+    const isMoving = isBaseDefending
+      ? false
+      : raw.isMoving !== undefined
+      ? Boolean(raw.isMoving)
+      : dLen > 0.05 || (Number(raw.intent) || 0) > 0.05;
     return {
-      intent: clamp(Number(raw.intent) || (isMoving ? 1 : 0), 0, 1),
+      intent: isBaseDefending ? 0 : clamp(Number(raw.intent) || (isMoving ? 1 : 0), 0, 1),
       isMoving,
+      isBaseDefending,
+      defendingBaseId: raw.defendingBaseId ?? null,
       dirX: dLen > 1e-4 ? dx / dLen : 0,
       dirY: dLen > 1e-4 ? dy / dLen : 0,
       targetX: raw.targetX ?? null,
@@ -133,17 +196,64 @@ function normalizeIntentInput(raw) {
       targetBaseId: raw.targetBaseId ?? null,
     };
   }
-  return { intent: 0, isMoving: false, dirX: 0, dirY: 0, targetX: null, targetY: null, targetBaseId: null };
+  return {
+    intent: 0,
+    isMoving: false,
+    isBaseDefending: false,
+    defendingBaseId: null,
+    dirX: 0,
+    dirY: 0,
+    targetX: null,
+    targetY: null,
+    targetBaseId: null,
+  };
+}
+
+function computeBaseRetreatVector(state, defender, attacker, defendingBaseId, fallbackDirX, fallbackDirY) {
+  // Prefer retreating toward another friendly base that is not behind the attacker
+  let bestBase = null;
+  let bestD = Infinity;
+  const toAtkDx = attacker.x - defender.x;
+  const toAtkDy = attacker.y - defender.y;
+  const toAtkLen = Math.hypot(toAtkDx, toAtkDy);
+  const toAtkNx = toAtkLen >= 1 ? toAtkDx / toAtkLen : -fallbackDirX;
+  const toAtkNy = toAtkLen >= 1 ? toAtkDy / toAtkLen : -fallbackDirY;
+
+  if (state?.bases) {
+    for (const b of Object.values(state.bases)) {
+      if (b.owner !== defender.factionId || b.id === defendingBaseId) continue;
+      const bdx = b.x - defender.x;
+      const bdy = b.y - defender.y;
+      const bd = Math.hypot(bdx, bdy);
+      if (bd < 10) continue;
+      const dot = (bdx / bd) * toAtkNx + (bdy / bd) * toAtkNy;
+      if (dot < 0.35 && bd < bestD) {
+        bestD = bd;
+        bestBase = { nx: bdx / bd, ny: bdy / bd };
+      }
+    }
+  }
+  if (bestBase) return bestBase;
+  // Otherwise retreat away from attacker along attacker's incoming direction
+  const fLen = Math.hypot(fallbackDirX, fallbackDirY);
+  if (fLen > 0.05) return { nx: fallbackDirX / fLen, ny: fallbackDirY / fLen };
+  return { nx: -toAtkNx, ny: -toAtkNy };
 }
 
 /**
- * RS-0004 Req 2: Billiard-style field push.
+ * RS-0004 Req 2 & Req 3: Billiard-style field push + Base Defense resolution.
  * - Never branches on winner/loser label or timeout vs annihilation.
- * - Taking the collision position as 0, each squad pushes the opponent along
- *   the pusher's own advance direction by (pusher's remaining unit count * pushPxPerUnit).
- * - Diagonal crossings push each squad along the opponent's travel vector (billiard),
- *   NOT bounced back along the squad's own incoming path.
- * - If opponent is annihilated (remaining = 0), you are NOT pushed (0px).
+ * - Base Defense (Req 3):
+ *   - Defending squad (within own base radius, no move target) is NEVER pushed;
+ *     it only leaves the base on explicit retreat or annihilation.
+ *   - Attacker is pushed back along its incoming direction by:
+ *     ((baseDefenseFixed + defAlive) - atkAlive) * pushPxPerUnit.
+ *   - If defender annihilates attacker (atkAlive=0), defender moves 0.0px (stays in base).
+ *   - If defender retreats or is annihilated, attacker is NOT pushed and can capture the base.
+ * - Normal Field Clash (Req 2 — Billiard):
+ *   - Each squad pushes the opponent along the pusher's own advance direction by
+ *     (pusher's remaining unit count * pushPxPerUnit).
+ *   - If opponent is annihilated (remaining=0), you are NOT pushed (0px).
  */
 export function applyFieldPush(state, sqA, sqB, options = {}) {
   const fCfg = TUNING.field;
@@ -156,7 +266,7 @@ export function applyFieldPush(state, sqA, sqB, options = {}) {
   const cA = Math.max(0, Number(options.aliveA ?? getSquadAliveCount(state, sqA).total));
   const cB = Math.max(0, Number(options.aliveB ?? getSquadAliveCount(state, sqB).total));
 
-  // Contact axis from A toward B (used only as fallback when a stationary open-field squad has no travel vector)
+  // Contact axis from A toward B
   const rawDx = sqB.x - sqA.x;
   const rawDy = sqB.y - sqA.y;
   const rawLen = Math.hypot(rawDx, rawDy);
@@ -173,6 +283,131 @@ export function applyFieldPush(state, sqA, sqB, options = {}) {
     axisY = -intentObjB.dirY;
   }
 
+  const prevAx = sqA.x;
+  const prevAy = sqA.y;
+  const prevBx = sqB.x;
+  const prevBy = sqB.y;
+  const minSafeSep = fCfg.contactRadius + (fCfg.pushMinSeparationMargin ?? 8);
+
+  // --------------------------------------------------------------------------
+  // RS-0004 Req 3: Base Defense Branch (exactly one side defending own base)
+  // --------------------------------------------------------------------------
+  const defA = intentObjA.isBaseDefending && !intentObjB.isBaseDefending;
+  const defB = intentObjB.isBaseDefending && !intentObjA.isBaseDefending;
+
+  if (defA || defB) {
+    const defSq = defA ? sqA : sqB;
+    const atkSq = defA ? sqB : sqA;
+    const defIntent = defA ? intentObjA : intentObjB;
+    const atkIntent = defA ? intentObjB : intentObjA;
+    const defAlive = defA ? cA : cB;
+    const atkAlive = defA ? cB : cA;
+    const defRetreat = defA ? retreatA : retreatB;
+    const atkRetreat = defA ? retreatB : retreatA;
+
+    // Attacker's incoming travel direction (toward defender)
+    let atkDirX = atkIntent.dirX;
+    let atkDirY = atkIntent.dirY;
+    if (Math.hypot(atkDirX, atkDirY) < 0.05) {
+      atkDirX = defA ? -axisX : axisX;
+      atkDirY = defA ? -axisY : axisY;
+    }
+
+    let pushUnitsOnAtk = 0;
+    let defMovedOut = false;
+
+    if (defRetreat && defAlive > 0) {
+      // Defender chose to retreat: evacuates base; attacker is NOT pushed and can capture!
+      const rv = computeBaseRetreatVector(state, defSq, atkSq, defIntent.defendingBaseId, atkDirX, atkDirY);
+      const pullDist = Math.max(fCfg.retreatPullbackDist, fCfg.baseInteractRadius + 64);
+      defSq.x = clamp(defSq.x + rv.nx * pullDist, 48, fCfg.mapWidth - 48);
+      defSq.y = clamp(defSq.y + rv.ny * pullDist, 48, fCfg.mapHeight - 48);
+      defMovedOut = true;
+    } else if (defAlive > 0) {
+      // Defender holds the base: NEVER pushed (0px)!
+      // Attacker pushed back along its incoming direction (-atkDir) by ((fixed + defAlive) - atkAlive)
+      if (atkAlive > 0) {
+        const fixedVal = fCfg.baseDefenseFixed ?? 60;
+        pushUnitsOnAtk = Math.max(0, fixedVal + defAlive - atkAlive);
+        let pushDist = pushUnitsOnAtk * pxPerUnit;
+        if (atkRetreat) {
+          pushDist = Math.max(pushDist, fCfg.retreatPullbackDist);
+        }
+        atkSq.x = clamp(atkSq.x - atkDirX * pushDist, 48, fCfg.mapWidth - 48);
+        atkSq.y = clamp(atkSq.y - atkDirY * pushDist, 48, fCfg.mapHeight - 48);
+
+        // Safety separation: ONLY adjust attacker if still within contactRadius (defender NEVER moves)
+        const curSep = dist(defSq.x, defSq.y, atkSq.x, atkSq.y);
+        if (curSep < minSafeSep) {
+          const awayX = curSep >= 1 ? (atkSq.x - defSq.x) / curSep : -atkDirX;
+          const awayY = curSep >= 1 ? (atkSq.y - defSq.y) / curSep : -atkDirY;
+          const extra = minSafeSep - curSep + 1;
+          atkSq.x = clamp(atkSq.x + awayX * extra, 48, fCfg.mapWidth - 48);
+          atkSq.y = clamp(atkSq.y + awayY * extra, 48, fCfg.mapHeight - 48);
+        }
+      }
+    }
+    // Else: defAlive === 0 (defender annihilated) -> attacker NOT pushed, keeps march onto base!
+
+    const actualDxA = sqA.x - prevAx;
+    const actualDyA = sqA.y - prevAy;
+    const actualDxB = sqB.x - prevBx;
+    const actualDyB = sqB.y - prevBy;
+    const movedA = Math.hypot(actualDxA, actualDyA);
+    const movedB = Math.hypot(actualDxB, actualDyB);
+    const finalSep = dist(sqA.x, sqA.y, sqB.x, sqB.y);
+
+    // Clear march order on pushed/retreating squad; preserve attacker's march if defender fell/retreated
+    if (movedA > 0.5 || retreatA || defA) {
+      sqA.targetX = null;
+      sqA.targetY = null;
+      sqA.targetBaseId = null;
+      sqA.targetSquadId = null;
+    }
+    if (movedB > 0.5 || retreatB || defB) {
+      sqB.targetX = null;
+      sqB.targetY = null;
+      sqB.targetBaseId = null;
+      sqB.targetSquadId = null;
+    }
+    sqA.vx = 0;
+    sqA.vy = 0;
+    sqB.vx = 0;
+    sqB.vy = 0;
+
+    if (state?.bases) {
+      const nearA = findNearestBase(state, sqA.x, sqA.y, fCfg.baseInteractRadius);
+      const nearB = findNearestBase(state, sqB.x, sqB.y, fCfg.baseInteractRadius);
+      sqA.stationedBaseId = nearA ? nearA.id : null;
+      sqB.stationedBaseId = nearB ? nearB.id : null;
+    }
+
+    return {
+      mode: 'base_defense',
+      defenderSide: defA ? 'A' : 'B',
+      defenderRetreated: defMovedOut,
+      defendingBaseId: defIntent.defendingBaseId,
+      distA: Number(movedA.toFixed(1)),
+      distB: Number(movedB.toFixed(1)),
+      dxA: Number(actualDxA.toFixed(1)),
+      dyA: Number(actualDyA.toFixed(1)),
+      dxB: Number(actualDxB.toFixed(1)),
+      dyB: Number(actualDyB.toFixed(1)),
+      signedMoveA: Math.round(movedA > 0.5 ? -movedA : 0),
+      signedMoveB: Math.round(movedB > 0.5 ? -movedB : 0),
+      pushDirA: defA ? { x: 0, y: 0 } : { x: Number(atkDirX.toFixed(4)), y: Number(atkDirY.toFixed(4)) },
+      pushDirB: defB ? { x: 0, y: 0 } : { x: Number(atkDirX.toFixed(4)), y: Number(atkDirY.toFixed(4)) },
+      pushUnitsOnA: Number((defA ? 0 : pushUnitsOnAtk).toFixed(1)),
+      pushUnitsOnB: Number((defB ? 0 : pushUnitsOnAtk).toFixed(1)),
+      finalSeparation: Number(finalSep.toFixed(1)),
+      intentA: Number(intentObjA.intent.toFixed(2)),
+      intentB: Number(intentObjB.intent.toFixed(2)),
+    };
+  }
+
+  // --------------------------------------------------------------------------
+  // RS-0004 Req 2: Standard Field Billiard Push
+  // --------------------------------------------------------------------------
   // Each squad's push vector direction = its own advance direction (billiard!).
   // If stationary in open field, push away along contact axis toward opponent.
   let dirAx = intentObjA.dirX;
@@ -213,11 +448,6 @@ export function applyFieldPush(state, sqA, sqB, options = {}) {
     dispBy = ry * pullDist;
   }
 
-  const prevAx = sqA.x;
-  const prevAy = sqA.y;
-  const prevBx = sqB.x;
-  const prevBy = sqB.y;
-
   sqA.x = clamp(prevAx + dispAx, 48, fCfg.mapWidth - 48);
   sqA.y = clamp(prevAy + dispAy, 48, fCfg.mapHeight - 48);
   sqB.x = clamp(prevBx + dispBx, 48, fCfg.mapWidth - 48);
@@ -225,7 +455,6 @@ export function applyFieldPush(state, sqA, sqB, options = {}) {
 
   // Safety guarantee (Req 1): if BOTH squads survive and somehow still overlap within contactRadius
   // (e.g. identical-direction chase or 1v1 or map-corner clamp), separate just beyond contactRadius.
-  const minSafeSep = fCfg.contactRadius + (fCfg.pushMinSeparationMargin ?? 8);
   if (cA > 0 && cB > 0) {
     const sepDx = sqB.x - sqA.x;
     const sepDy = sqB.y - sqA.y;
@@ -354,7 +583,14 @@ function updateAiDecision(state, squad) {
       }
     }
     if (bestAllied) {
-      issueMoveOrder(state, squad.id, bestAllied.x, bestAllied.y, bestAllied.id);
+      if (bestD <= 10) {
+        squad.targetX = null;
+        squad.targetY = null;
+        squad.targetBaseId = null;
+        squad.targetSquadId = null;
+      } else {
+        issueMoveOrder(state, squad.id, bestAllied.x, bestAllied.y, bestAllied.id);
+      }
       return;
     }
   }
@@ -419,11 +655,55 @@ function resolveAiSkirmish(state, sqA, sqB) {
 
   const aliveA = getSquadAliveCount(state, sqA).total;
   const aliveB = getSquadAliveCount(state, sqB).total;
+  const intentA = sqA.skirmishIntent || captureSquadPushIntent(state, sqA, sqB);
+  const intentB = sqB.skirmishIntent || captureSquadPushIntent(state, sqB, sqA);
+
+  // RS-0004 Req 3: AI base defender evaluates retreat by personality & intelligence
+  const pickCommander = (sq) => {
+    for (const gid of sq.generalIds) {
+      const g = state.generals[gid];
+      if (g && g.status === 'alive') return g;
+    }
+    return null;
+  };
+  let retreatA = false;
+  let retreatB = false;
+  if (intentA.isBaseDefending && aliveA > 0 && aliveB > 0) {
+    const cmdA = pickCommander(sqA);
+    const evalA = evaluateBaseDefenseRetreat({
+      commander: cmdA,
+      aliveCount: aliveA,
+      initialCount: sqA.skirmishInitialAlive || aliveA,
+      hpRatio: cmdA ? cmdA.hp / Math.max(1, cmdA.maxHp) : 0,
+      attackerAlive: aliveB,
+    });
+    if (evalA.shouldRetreat) {
+      retreatA = true;
+      pushLog(state, `【拠点撤退】${sqA.name}（${evalA.commanderName}）は戦力温存のため拠点から撤退した！`, 'warn');
+    }
+  }
+  if (intentB.isBaseDefending && aliveB > 0 && aliveA > 0) {
+    const cmdB = pickCommander(sqB);
+    const evalB = evaluateBaseDefenseRetreat({
+      commander: cmdB,
+      aliveCount: aliveB,
+      initialCount: sqB.skirmishInitialAlive || aliveB,
+      hpRatio: cmdB ? cmdB.hp / Math.max(1, cmdB.maxHp) : 0,
+      attackerAlive: aliveA,
+    });
+    if (evalB.shouldRetreat) {
+      retreatB = true;
+      pushLog(state, `【拠点撤退】${sqB.name}（${evalB.commanderName}）は戦力温存のため拠点から撤退した！`, 'warn');
+    }
+  }
+
   applyFieldPush(state, sqA, sqB, {
     aliveA,
     aliveB,
-    intentA: sqA.skirmishIntent || captureSquadPushIntent(state, sqA, sqB),
-    intentB: sqB.skirmishIntent || captureSquadPushIntent(state, sqB, sqA),
+    intentA,
+    intentB,
+    retreatA,
+    retreatB,
   });
   sqA.inSkirmishWith = null;
   sqB.inSkirmishWith = null;
@@ -431,6 +711,8 @@ function resolveAiSkirmish(state, sqA, sqB) {
   sqB.skirmishTimerSec = 0;
   sqA.skirmishIntent = null;
   sqB.skirmishIntent = null;
+  sqA.skirmishInitialAlive = null;
+  sqB.skirmishInitialAlive = null;
 
   const winner = aliveA >= aliveB ? sqA : sqB;
   const loser = aliveA >= aliveB ? sqB : sqA;
@@ -680,6 +962,8 @@ export function stepFieldSim(state, rawDt, callbacks = {}) {
           // Autonomous off-protagonist AI-vs-AI skirmish!
           a.skirmishIntent = captureSquadPushIntent(state, a, b);
           b.skirmishIntent = captureSquadPushIntent(state, b, a);
+          a.skirmishInitialAlive = getSquadAliveCount(state, a).total;
+          b.skirmishInitialAlive = getSquadAliveCount(state, b).total;
           a.inSkirmishWith = b.id;
           b.inSkirmishWith = a.id;
           a.skirmishTimerSec = 0;

@@ -288,6 +288,11 @@ export function mountBattleScreen(root, app) {
           aliveB: battle.outcome?.enemyAlive ?? 0,
           intentA: battle.fieldIntentAlly,
           intentB: battle.fieldIntentEnemy,
+          retreatA:
+            battle.outcome?.reason === 'retreat' ||
+            battle.outcome?.reason === 'rearguard_retreat' ||
+            battle.outcome?.reason === 'solo_escape',
+          retreatB: battle.outcome?.reason === 'enemy_retreat',
         });
       }
       state.activeBattle = null;
@@ -326,6 +331,7 @@ export function mountBattleScreen(root, app) {
   let shownLevelUps = 0;
   let shownRetreatIgnores = 0;
   let shownRearguard = false;
+  let shownEnemyRetreat = false;
   let bannerTimer = 0;
 
   const tick = (now) => {
@@ -362,6 +368,12 @@ export function mountBattleScreen(root, app) {
       eventBanner.textContent = '【殿（しんがり）】主人公が最後尾で追撃を引き付け、味方の離脱を援護！';
       eventBanner.classList.remove('hidden');
       bannerTimer = 3.4;
+    } else if (battle.enemyRetreating && !shownEnemyRetreat) {
+      shownEnemyRetreat = true;
+      const dec = battle.enemyRetreatDecision;
+      eventBanner.textContent = `【敵守備撤退】${dec?.commanderName || '敵守備隊'} が戦力温存のため拠点放棄・撤退を決断！`;
+      eventBanner.classList.remove('hidden');
+      bannerTimer = 3.6;
     }
     if (bannerTimer > 0) {
       bannerTimer -= dt;
@@ -391,20 +403,23 @@ export function mountBattleScreen(root, app) {
     }
 
     // Update HUD numbers (show on-field + escaped count when retreating)
-    let aField = 0, aEsc = 0, eAlive = 0;
+    let aField = 0, aEsc = 0, eField = 0, eEsc = 0;
     for (const u of battle.units) {
       if (!u.alive) continue;
       if (u.side === 'ally') {
         if (u.escaped) aEsc++;
         else aField++;
-      } else if (!u.escaped) {
-        eAlive++;
+      } else {
+        if (u.escaped) eEsc++;
+        else eField++;
       }
     }
     allyCountEl.textContent = aEsc > 0
       ? `${battle.allyName}: 戦場${aField} / 離脱${aEsc}`
       : `${battle.allyName}: ${aField}体`;
-    enemyCountEl.textContent = `${battle.enemyName}: ${eAlive}体`;
+    enemyCountEl.textContent = eEsc > 0
+      ? `${battle.enemyName}: 戦場${eField} / 撤退${eEsc}`
+      : `${battle.enemyName}: ${eField}体`;
     timerEl.textContent = `${Math.ceil(battle.timeRemaining)}秒`;
     pushFillEl.style.width = `${Math.round((battle.pushGauge + 100) * 0.5)}%`;
 
@@ -450,6 +465,8 @@ export function mountBattleScreen(root, app) {
           ? '撤退完了（主人公が殿を務めた！）'
           : out.reason === 'retreat'
           ? '部隊撤退（自陣へ離脱）'
+          : out.reason === 'enemy_retreat'
+          ? '敵守備隊が撤退（拠点放棄）！'
           : out.winner === 'ally'
           ? '味方勝利！'
           : out.winner === 'enemy'
@@ -481,10 +498,21 @@ export function mountBattleScreen(root, app) {
             ${bonus.factionBonus > 0 ? ` ／ 勢力資金 <strong>+${bonus.factionBonus}G</strong>` : ''}
           </div>`
         : `<div id="battle-result-bonus" style="margin-top:6px;color:#ffb2ba;">勝利ボーナスなし（個人金 +0G）</div>`;
-      const intentALabel = (battle.fieldIntentAlly?.intent || 0) > 0.1 ? '進軍' : '守備/待機';
-      const intentBLabel = (battle.fieldIntentEnemy?.intent || 0) > 0.1 ? '進軍' : '守備/待機';
+      const intentALabel = battle.fieldIntentAlly?.isBaseDefending
+        ? '拠点防衛'
+        : (battle.fieldIntentAlly?.intent || 0) > 0.1
+        ? '進軍'
+        : '待機';
+      const intentBLabel = battle.fieldIntentEnemy?.isBaseDefending
+        ? '拠点防衛'
+        : (battle.fieldIntentEnemy?.intent || 0) > 0.1
+        ? '進軍'
+        : '待機';
+      const enemyRetreatNote = out.enemyRetreatDecision
+        ? `<br>敵守備撤退判断: <strong>${out.enemyRetreatDecision.commanderName}</strong>（知力${out.enemyRetreatDecision.intelligence}・好戦${out.enemyRetreatDecision.aggression} / 閾値${Math.round(out.enemyRetreatDecision.threshold * 100)}%）が戦力温存で撤退`
+        : '';
       const fieldPushNote = !battle.isMock
-        ? `<br>フィールド態勢: 味方(<strong>${intentALabel}</strong>・残${out.allyAlive}) vs 敵(<strong>${intentBLabel}</strong>・残${out.enemyAlive})`
+        ? `<br>フィールド態勢: 味方(<strong>${intentALabel}</strong>・残${out.allyAlive}) vs 敵(<strong>${intentBLabel}</strong>・残${out.enemyAlive})${enemyRetreatNote}`
         : '';
       resultBody.innerHTML = `
         残存兵力: 味方 <strong>${out.allyAlive}体</strong> vs 敵 <strong>${out.enemyAlive}体</strong>${fieldPushNote}<br>

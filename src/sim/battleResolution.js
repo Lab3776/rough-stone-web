@@ -157,10 +157,12 @@ export function applyBattleResultToState(state, battle) {
       (won ? TUNING.growth.xpPerWinBonus : 0);
     grantGeneralXp(state, gen, postXpGain);
 
-    // Mid-battle defection persistence
+    // Mid-battle defection persistence (still fall through to handle fallen status/HP!)
+    let finalIsAlly = isAllyGen;
     if (rec.defected && allySquad && enemySquad) {
-      const targetSquad = rec.finalSide === 'ally' ? allySquad : enemySquad;
-      const fromSquad = rec.finalSide === 'ally' ? enemySquad : allySquad;
+      finalIsAlly = rec.finalSide === 'ally';
+      const targetSquad = finalIsAlly ? allySquad : enemySquad;
+      const fromSquad = finalIsAlly ? enemySquad : allySquad;
       fromSquad.generalIds = fromSquad.generalIds.filter((id) => id !== gen.id);
       if (targetSquad.generalIds.length < TUNING.battle.maxGeneralsPerSquad && !targetSquad.generalIds.includes(gen.id)) {
         targetSquad.generalIds.push(gen.id);
@@ -170,7 +172,6 @@ export function applyBattleResultToState(state, battle) {
       gen.loyalty = 58;
       report.defected.push(gen.name);
       pushLog(state, `【寝返り】${gen.name} が ${state.factions[gen.factionId].name} へ寝返った！`, 'warn');
-      continue;
     }
 
     // General fell in battle -> Injury / Capture / Protagonist Death
@@ -196,13 +197,14 @@ export function applyBattleResultToState(state, battle) {
           pushLog(state, `【負傷】主人公 ${gen.name} は重傷を負いつつも辛うじて生還した（療養${gen.injuryDays}日）。`, 'warn');
         }
       } else {
-        const opponentWon = !won;
+        const finalWon = (finalIsAlly && outcome.winner === 'ally') || (!finalIsAlly && outcome.winner === 'enemy');
+        const opponentWon = !finalWon;
         if (opponentWon && !gen.isRuler && Math.random() < 0.32) {
           gen.status = 'captured';
-          gen.capturedBy = isAllyGen ? enemySquad?.factionId : allySquad?.factionId;
+          gen.capturedBy = finalIsAlly ? enemySquad?.factionId : allySquad?.factionId;
           gen.hp = Math.round(gen.maxHp * 0.3);
           report.captured.push(gen.name);
-          pushLog(state, `【捕縛】${gen.name} が捕縛された！`, isAllyGen ? 'danger' : 'good');
+          pushLog(state, `【捕縛】${gen.name} が捕縛された！`, finalIsAlly ? 'danger' : 'good');
         } else {
           gen.status = 'injured';
           gen.injuryDays = TUNING.growth.protagonistInjuryDays;
@@ -216,12 +218,13 @@ export function applyBattleResultToState(state, battle) {
     }
   }
 
-  // 2) RS-0003 Req 2: Survivor-count x advance-intent push resolution (unified across annihilation & timeout)
+  // 2) RS-0004 Req 2 & 3: Billiard push & Base defense push resolution
   if (allySquad && enemySquad) {
     const isAllyRetreat =
       outcome.reason === 'retreat' ||
       outcome.reason === 'rearguard_retreat' ||
       outcome.reason === 'solo_escape';
+    const isEnemyRetreat = outcome.reason === 'enemy_retreat';
     const intentA = battle.fieldIntentAlly ?? captureSquadPushIntent(state, allySquad, enemySquad);
     const intentB = battle.fieldIntentEnemy ?? captureSquadPushIntent(state, enemySquad, allySquad);
     report.knockback = applyFieldPush(state, allySquad, enemySquad, {
@@ -230,7 +233,7 @@ export function applyBattleResultToState(state, battle) {
       intentA,
       intentB,
       retreatA: isAllyRetreat,
-      retreatB: false,
+      retreatB: isEnemyRetreat,
     });
   }
 
@@ -300,11 +303,18 @@ export function applyBattleResultToState(state, battle) {
   }
 
   const label =
-    outcome.winner === 'ally' ? '勝利' : outcome.winner === 'enemy' ? '敗北' : '引き分け';
+    outcome.reason === 'enemy_retreat'
+      ? '敵守備撤退'
+      : outcome.winner === 'ally'
+      ? '勝利'
+      : outcome.winner === 'enemy'
+      ? '敗北'
+      : '引き分け';
   const fmtPush = (d) => (d > 0.5 ? `${Math.round(d)}px押出` : '0維持');
+  const modeTag = report.knockback.mode === 'base_defense' ? '拠点防衛' : '押し合い';
   pushLog(
     state,
-    `【合戦結果:${label}】味方損耗${report.casualtiesAlly}兵 / 敵損耗${report.casualtiesEnemy}兵 / 押し合い(味方${fmtPush(report.knockback.distA ?? 0)}・敵${fmtPush(report.knockback.distB ?? 0)})`,
+    `【合戦結果:${label}】味方損耗${report.casualtiesAlly}兵 / 敵損耗${report.casualtiesEnemy}兵 / ${modeTag}(味方${fmtPush(report.knockback.distA ?? 0)}・敵${fmtPush(report.knockback.distB ?? 0)})`,
     outcome.winner === 'ally' ? 'good' : 'warn'
   );
 
