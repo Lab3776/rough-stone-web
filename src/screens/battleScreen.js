@@ -481,8 +481,13 @@ export function mountBattleScreen(root, app) {
             ${bonus.factionBonus > 0 ? ` ／ 勢力資金 <strong>+${bonus.factionBonus}G</strong>` : ''}
           </div>`
         : `<div id="battle-result-bonus" style="margin-top:6px;color:#ffb2ba;">勝利ボーナスなし（個人金 +0G）</div>`;
+      const intentALabel = (battle.fieldIntentAlly?.intent || 0) > 0.1 ? '進軍' : '守備/待機';
+      const intentBLabel = (battle.fieldIntentEnemy?.intent || 0) > 0.1 ? '進軍' : '守備/待機';
+      const fieldPushNote = !battle.isMock
+        ? `<br>フィールド態勢: 味方(<strong>${intentALabel}</strong>・残${out.allyAlive}) vs 敵(<strong>${intentBLabel}</strong>・残${out.enemyAlive})`
+        : '';
       resultBody.innerHTML = `
-        残存兵力: 味方 <strong>${out.allyAlive}体</strong> vs 敵 <strong>${out.enemyAlive}体</strong><br>
+        残存兵力: 味方 <strong>${out.allyAlive}体</strong> vs 敵 <strong>${out.enemyAlive}体</strong>${fieldPushNote}<br>
         押し込み度: <strong>${Math.round(out.pushRatio * 100)}%</strong> ／ 戦闘時間: ${out.durationSec}秒<br>
         実測フレームレート: <strong>${currentFps} fps</strong>${defectLines}${retreatLine}${bonusLine}
       `;

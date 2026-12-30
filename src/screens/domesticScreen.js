@@ -206,7 +206,7 @@ export function mountDomesticScreen(root, app) {
                 <div style="display:flex;flex-wrap:wrap;gap:6px;" id="equip-bag-list">
                   ${
                     bag.length === 0
-                      ? '<span class="muted" style="font-size:11.5px;">バッグに未装備の装備はありません。下のショップで購入してください。</span>'
+                      ? '<span class="muted" style="font-size:11.5px;">バッグに待機中の装備はありません（購入装備は空き枠へ即装備され、外した・入替した装備がここに保管されます）。</span>'
                       : bag
                           .map((eqId, idx) => {
                             const eq = EQUIPMENT_CATALOG[eqId];
