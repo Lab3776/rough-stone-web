@@ -301,10 +301,10 @@ export function applyBattleResultToState(state, battle) {
 
   const label =
     outcome.winner === 'ally' ? '勝利' : outcome.winner === 'enemy' ? '敗北' : '引き分け';
-  const fmtMove = (v) => (v > 0 ? `+${v}前進` : v < 0 ? `${v}押出` : '0維持');
+  const fmtPush = (d) => (d > 0.5 ? `${Math.round(d)}px押出` : '0維持');
   pushLog(
     state,
-    `【合戦結果:${label}】味方損耗${report.casualtiesAlly}兵 / 敵損耗${report.casualtiesEnemy}兵 / 押し合い(味方${fmtMove(report.knockback.signedMoveA ?? 0)}・敵${fmtMove(report.knockback.signedMoveB ?? 0)})`,
+    `【合戦結果:${label}】味方損耗${report.casualtiesAlly}兵 / 敵損耗${report.casualtiesEnemy}兵 / 押し合い(味方${fmtPush(report.knockback.distA ?? 0)}・敵${fmtPush(report.knockback.distB ?? 0)})`,
     outcome.winner === 'ally' ? 'good' : 'warn'
   );
 

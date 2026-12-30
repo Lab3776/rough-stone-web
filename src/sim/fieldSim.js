@@ -64,14 +64,11 @@ export function isNearRoad(state, x, y) {
 }
 
 export function captureSquadPushIntent(state, squad, opponent) {
-  if (!squad || !opponent) {
-    return { intent: 0, dirX: 0, dirY: 0, targetX: null, targetY: null, targetBaseId: null };
+  if (!squad) {
+    return { intent: 0, isMoving: false, dirX: 0, dirY: 0, targetX: null, targetY: null, targetBaseId: null };
   }
-  const dxOpp = opponent.x - squad.x;
-  const dyOpp = opponent.y - squad.y;
-  const oppLen = Math.hypot(dxOpp, dyOpp);
 
-  // Active march order toward a point/base/enemy
+  // Active march order toward a point / base / squad
   if (squad.targetX !== null && squad.targetY !== null) {
     const tdx = squad.targetX - squad.x;
     const tdy = squad.targetY - squad.y;
@@ -81,16 +78,14 @@ export function captureSquadPushIntent(state, squad, opponent) {
       Boolean(targetBase) &&
       targetBase.owner === squad.factionId &&
       squad.stationedBaseId === targetBase.id &&
-      td <= TUNING.field.baseInteractRadius;
+      td <= 10;
 
-    if (td > 10 && !holdingOwnBase) {
+    if (td > 6 && !holdingOwnBase) {
       const dirX = tdx / td;
       const dirY = tdy / td;
-      const axisX = oppLen >= 1 ? dxOpp / oppLen : dirX;
-      const axisY = oppLen >= 1 ? dyOpp / oppLen : dirY;
-      const intent = clamp(dirX * axisX + dirY * axisY, 0, 1);
       return {
-        intent,
+        intent: 1,
+        isMoving: true,
         dirX,
         dirY,
         targetX: squad.targetX,
@@ -103,44 +98,56 @@ export function captureSquadPushIntent(state, squad, opponent) {
   // Fallback to instantaneous field velocity if moving
   const vLen = Math.hypot(squad.vx || 0, squad.vy || 0);
   if (vLen > 1) {
-    const dirX = squad.vx / vLen;
-    const dirY = squad.vy / vLen;
-    const axisX = oppLen >= 1 ? dxOpp / oppLen : dirX;
-    const axisY = oppLen >= 1 ? dyOpp / oppLen : dirY;
-    const intent = clamp(dirX * axisX + dirY * axisY, 0, 1);
-    return { intent, dirX, dirY, targetX: null, targetY: null, targetBaseId: null };
+    return {
+      intent: 1,
+      isMoving: true,
+      dirX: squad.vx / vLen,
+      dirY: squad.vy / vLen,
+      targetX: null,
+      targetY: null,
+      targetBaseId: null,
+    };
   }
 
-  // Stationary squad (e.g. defending a base): zero pushing intent -> holds position
-  return { intent: 0, dirX: 0, dirY: 0, targetX: null, targetY: null, targetBaseId: null };
+  // Stationary squad
+  return { intent: 0, isMoving: false, dirX: 0, dirY: 0, targetX: null, targetY: null, targetBaseId: null };
 }
 
 function normalizeIntentInput(raw) {
   if (typeof raw === 'number') {
-    return { intent: clamp(raw, 0, 1), dirX: 0, dirY: 0, targetX: null, targetY: null };
+    const clamped = clamp(raw, 0, 1);
+    return { intent: clamped, isMoving: clamped > 0.05, dirX: 0, dirY: 0, targetX: null, targetY: null, targetBaseId: null };
   }
   if (raw && typeof raw === 'object') {
+    const dx = Number(raw.dirX) || 0;
+    const dy = Number(raw.dirY) || 0;
+    const dLen = Math.hypot(dx, dy);
+    const isMoving = raw.isMoving !== undefined ? Boolean(raw.isMoving) : (dLen > 0.05 || (Number(raw.intent) || 0) > 0.05);
     return {
-      intent: clamp(Number(raw.intent) || 0, 0, 1),
-      dirX: Number(raw.dirX) || 0,
-      dirY: Number(raw.dirY) || 0,
+      intent: clamp(Number(raw.intent) || (isMoving ? 1 : 0), 0, 1),
+      isMoving,
+      dirX: dLen > 1e-4 ? dx / dLen : 0,
+      dirY: dLen > 1e-4 ? dy / dLen : 0,
       targetX: raw.targetX ?? null,
       targetY: raw.targetY ?? null,
+      targetBaseId: raw.targetBaseId ?? null,
     };
   }
-  return { intent: 0, dirX: 0, dirY: 0, targetX: null, targetY: null };
+  return { intent: 0, isMoving: false, dirX: 0, dirY: 0, targetX: null, targetY: null, targetBaseId: null };
 }
 
 /**
- * RS-0003 Req 2: Unified survivor-count x advance-intent push calculation.
- * Never branches on winner/loser label or timeout vs annihilation.
- * - Attacking/advancing squads push harder with more surviving units (push = alive * intent).
- * - Stationary defending squads have intent=0 (push=0): they stay put on their base unless
- *   the attacker's push force exceeds the defender's surviving resistance.
- * - If defender annihilates attacker (attacker alive=0), attacker push=0 -> defender moves 0px.
+ * RS-0004 Req 2: Billiard-style field push.
+ * - Never branches on winner/loser label or timeout vs annihilation.
+ * - Taking the collision position as 0, each squad pushes the opponent along
+ *   the pusher's own advance direction by (pusher's remaining unit count * pushPxPerUnit).
+ * - Diagonal crossings push each squad along the opponent's travel vector (billiard),
+ *   NOT bounced back along the squad's own incoming path.
+ * - If opponent is annihilated (remaining = 0), you are NOT pushed (0px).
  */
 export function applyFieldPush(state, sqA, sqB, options = {}) {
   const fCfg = TUNING.field;
+  const pxPerUnit = fCfg.pushPxPerUnit ?? 4.0;
   const intentObjA = normalizeIntentInput(options.intentA ?? captureSquadPushIntent(state, sqA, sqB));
   const intentObjB = normalizeIntentInput(options.intentB ?? captureSquadPushIntent(state, sqB, sqA));
   const retreatA = Boolean(options.retreatA);
@@ -148,85 +155,108 @@ export function applyFieldPush(state, sqA, sqB, options = {}) {
 
   const cA = Math.max(0, Number(options.aliveA ?? getSquadAliveCount(state, sqA).total));
   const cB = Math.max(0, Number(options.aliveB ?? getSquadAliveCount(state, sqB).total));
-  const iA = retreatA ? 0 : intentObjA.intent;
-  const iB = retreatB ? 0 : intentObjB.intent;
 
-  // Axis points from A toward B
-  let dx = sqB.x - sqA.x;
-  let dy = sqB.y - sqA.y;
-  let len = Math.hypot(dx, dy);
-  let nx, ny;
-  if (len >= 1) {
-    nx = dx / len;
-    ny = dy / len;
+  // Contact axis from A toward B (used only as fallback when a stationary open-field squad has no travel vector)
+  const rawDx = sqB.x - sqA.x;
+  const rawDy = sqB.y - sqA.y;
+  const rawLen = Math.hypot(rawDx, rawDy);
+  let axisX = 0.8944;
+  let axisY = -0.4472;
+  if (rawLen >= 1) {
+    axisX = rawDx / rawLen;
+    axisY = rawDy / rawLen;
   } else if (Math.hypot(intentObjA.dirX, intentObjA.dirY) > 0.1) {
-    nx = intentObjA.dirX;
-    ny = intentObjA.dirY;
+    axisX = intentObjA.dirX;
+    axisY = intentObjA.dirY;
   } else if (Math.hypot(intentObjB.dirX, intentObjB.dirY) > 0.1) {
-    nx = -intentObjB.dirX;
-    ny = -intentObjB.dirY;
-  } else {
-    nx = 0.8944;
-    ny = -0.4472;
+    axisX = -intentObjB.dirX;
+    axisY = -intentObjB.dirY;
   }
 
-  const pushA = cA * iA;
-  const pushB = cB * iB;
-  const resistA = cA;
-  const resistB = cB;
+  // Each squad's push vector direction = its own advance direction (billiard!).
+  // If stationary in open field, push away along contact axis toward opponent.
+  let dirAx = intentObjA.dirX;
+  let dirAy = intentObjA.dirY;
+  if (Math.hypot(dirAx, dirAy) < 0.05) {
+    dirAx = axisX;
+    dirAy = axisY;
+  }
+  let dirBx = intentObjB.dirX;
+  let dirBy = intentObjB.dirY;
+  if (Math.hypot(dirBx, dirBy) < 0.05) {
+    dirBx = -axisX;
+    dirBy = -axisY;
+  }
 
-  const netPushOnB = Math.max(0, pushA - resistB);
-  const netPushOnA = Math.max(0, pushB - resistA);
+  // Push forces: each side pushes opponent by own surviving count (0 if annihilated or retreating)
+  const pushUnitsOnA = retreatB ? 0 : cB;
+  const pushUnitsOnB = retreatA ? 0 : cA;
 
-  const computeSignedMove = (selfRetreat, selfIntent, selfAlive, oppAlive, selfPush, oppResist, netAgainstSelf, netBySelf, selfSq, selfIntentObj) => {
-    if (selfRetreat) {
-      return -(fCfg.retreatPullbackDist + clamp(netAgainstSelf * fCfg.pushPxPerNetUnit * 0.5, 0, fCfg.pushMaxDist * 0.5));
-    }
-    if (netAgainstSelf > 0) {
-      return -clamp(netAgainstSelf * fCfg.pushPxPerNetUnit, 0, fCfg.pushMaxDist);
-    }
-    if (netBySelf > 0 && selfIntent > 0) {
-      let adv = clamp(netBySelf * fCfg.pushAdvancePxPerNetUnit, 0, fCfg.pushMaxAdvanceDist);
-      if (selfIntentObj.targetX !== null && selfIntentObj.targetY !== null) {
-        const remToTarget = dist(selfSq.x, selfSq.y, selfIntentObj.targetX, selfIntentObj.targetY);
-        adv = Math.min(adv, remToTarget);
-      }
-      return adv;
-    }
-    // Advancing squad that failed to break a surviving opponent rebounds away cleanly;
-    // stationary squad (selfIntent === 0) NEVER moves on its own!
-    if (selfIntent > 0 && selfAlive > 0 && oppAlive > 0) {
-      const deficit = Math.max(0, oppResist - selfPush);
-      const rebound = clamp(fCfg.pushReboundBaseDist + deficit * fCfg.pushReboundPxPerUnit, 0, fCfg.pushMaxReboundDist);
-      return -(selfIntent * rebound);
-    }
-    return 0;
-  };
+  let dispAx = dirBx * (pushUnitsOnA * pxPerUnit);
+  let dispAy = dirBy * (pushUnitsOnA * pxPerUnit);
+  let dispBx = dirAx * (pushUnitsOnB * pxPerUnit);
+  let dispBy = dirAy * (pushUnitsOnB * pxPerUnit);
 
-  const moveA = computeSignedMove(retreatA, iA, cA, cB, pushA, resistB, netPushOnA, netPushOnB, sqA, intentObjA);
-  const moveB = computeSignedMove(retreatB, iB, cB, cA, pushB, resistA, netPushOnB, netPushOnA, sqB, intentObjB);
+  // Explicit tactical retreat pulls the retreating squad back at least retreatPullbackDist
+  if (retreatA && cA > 0) {
+    const pullDist = Math.max(pushUnitsOnA * pxPerUnit, fCfg.retreatPullbackDist);
+    const rx = Math.hypot(intentObjB.dirX, intentObjB.dirY) > 0.05 ? dirBx : -axisX;
+    const ry = Math.hypot(intentObjB.dirX, intentObjB.dirY) > 0.05 ? dirBy : -axisY;
+    dispAx = rx * pullDist;
+    dispAy = ry * pullDist;
+  }
+  if (retreatB && cB > 0) {
+    const pullDist = Math.max(pushUnitsOnB * pxPerUnit, fCfg.retreatPullbackDist);
+    const rx = Math.hypot(intentObjA.dirX, intentObjA.dirY) > 0.05 ? dirAx : axisX;
+    const ry = Math.hypot(intentObjA.dirX, intentObjA.dirY) > 0.05 ? dirAy : axisY;
+    dispBx = rx * pullDist;
+    dispBy = ry * pullDist;
+  }
 
   const prevAx = sqA.x;
   const prevAy = sqA.y;
   const prevBx = sqB.x;
   const prevBy = sqB.y;
 
-  sqA.x = clamp(sqA.x + nx * moveA, 48, fCfg.mapWidth - 48);
-  sqA.y = clamp(sqA.y + ny * moveA, 48, fCfg.mapHeight - 48);
-  sqB.x = clamp(sqB.x - nx * moveB, 48, fCfg.mapWidth - 48);
-  sqB.y = clamp(sqB.y - ny * moveB, 48, fCfg.mapHeight - 48);
+  sqA.x = clamp(prevAx + dispAx, 48, fCfg.mapWidth - 48);
+  sqA.y = clamp(prevAy + dispAy, 48, fCfg.mapHeight - 48);
+  sqB.x = clamp(prevBx + dispBx, 48, fCfg.mapWidth - 48);
+  sqB.y = clamp(prevBy + dispBy, 48, fCfg.mapHeight - 48);
 
-  const movedA = Math.hypot(sqA.x - prevAx, sqA.y - prevAy);
-  const movedB = Math.hypot(sqB.x - prevBx, sqB.y - prevBy);
+  // Safety guarantee (Req 1): if BOTH squads survive and somehow still overlap within contactRadius
+  // (e.g. identical-direction chase or 1v1 or map-corner clamp), separate just beyond contactRadius.
+  const minSafeSep = fCfg.contactRadius + (fCfg.pushMinSeparationMargin ?? 8);
+  if (cA > 0 && cB > 0) {
+    const sepDx = sqB.x - sqA.x;
+    const sepDy = sqB.y - sqA.y;
+    const sepD = Math.hypot(sepDx, sepDy);
+    if (sepD < minSafeSep) {
+      const snx = sepD >= 1 ? sepDx / sepD : axisX;
+      const sny = sepD >= 1 ? sepDy / sepD : axisY;
+      const halfNeed = (minSafeSep - sepD) * 0.5 + 1;
+      sqA.x = clamp(sqA.x - snx * halfNeed, 48, fCfg.mapWidth - 48);
+      sqA.y = clamp(sqA.y - sny * halfNeed, 48, fCfg.mapHeight - 48);
+      sqB.x = clamp(sqB.x + snx * halfNeed, 48, fCfg.mapWidth - 48);
+      sqB.y = clamp(sqB.y + sny * halfNeed, 48, fCfg.mapHeight - 48);
+    }
+  }
 
-  // Clear march order if pushed back or rebounded; preserve march order if advancing forward
-  if (moveA <= 0) {
+  const actualDxA = sqA.x - prevAx;
+  const actualDyA = sqA.y - prevAy;
+  const actualDxB = sqB.x - prevBx;
+  const actualDyB = sqB.y - prevBy;
+  const movedA = Math.hypot(actualDxA, actualDyA);
+  const movedB = Math.hypot(actualDxB, actualDyB);
+  const finalSep = dist(sqA.x, sqA.y, sqB.x, sqB.y);
+
+  // Clear march order if pushed/retreated; preserve order if unpushed (e.g. annihilated opponent)
+  if (movedA > 0.5 || retreatA) {
     sqA.targetX = null;
     sqA.targetY = null;
     sqA.targetBaseId = null;
     sqA.targetSquadId = null;
   }
-  if (moveB <= 0) {
+  if (movedB > 0.5 || retreatB) {
     sqB.targetX = null;
     sqB.targetY = null;
     sqB.targetBaseId = null;
@@ -245,16 +275,22 @@ export function applyFieldPush(state, sqA, sqB, options = {}) {
   }
 
   return {
-    distA: Math.round(movedA),
-    distB: Math.round(movedB),
-    signedMoveA: Math.round(moveA),
-    signedMoveB: Math.round(moveB),
-    pushA: Number(pushA.toFixed(1)),
-    pushB: Number(pushB.toFixed(1)),
-    netPushOnA: Number(netPushOnA.toFixed(1)),
-    netPushOnB: Number(netPushOnB.toFixed(1)),
-    intentA: Number(iA.toFixed(2)),
-    intentB: Number(iB.toFixed(2)),
+    mode: 'billiard',
+    distA: Number(movedA.toFixed(1)),
+    distB: Number(movedB.toFixed(1)),
+    dxA: Number(actualDxA.toFixed(1)),
+    dyA: Number(actualDyA.toFixed(1)),
+    dxB: Number(actualDxB.toFixed(1)),
+    dyB: Number(actualDyB.toFixed(1)),
+    signedMoveA: Math.round(movedA > 0.5 ? -movedA : 0),
+    signedMoveB: Math.round(movedB > 0.5 ? -movedB : 0),
+    pushDirA: { x: Number(dirAx.toFixed(4)), y: Number(dirAy.toFixed(4)) },
+    pushDirB: { x: Number(dirBx.toFixed(4)), y: Number(dirBy.toFixed(4)) },
+    pushUnitsOnA: Number(pushUnitsOnA.toFixed(1)),
+    pushUnitsOnB: Number(pushUnitsOnB.toFixed(1)),
+    finalSeparation: Number(finalSep.toFixed(1)),
+    intentA: Number(intentObjA.intent.toFixed(2)),
+    intentB: Number(intentObjB.intent.toFixed(2)),
   };
 }
 
