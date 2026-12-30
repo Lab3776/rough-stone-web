@@ -375,9 +375,11 @@ export class FieldRenderer {
         false
       );
 
-      // Troop count + faction pill
+      // Troop count + faction pill (with 🛡 badge when holding own base with no move target)
       const faction = state.factions[sq.factionId];
-      const tag = `${sq.isPlayerSquad ? '★' : ''}${alive.total}人`;
+      const stBase = sq.stationedBaseId ? state.bases[sq.stationedBaseId] : null;
+      const isDefendingBase = Boolean(stBase && stBase.owner === sq.factionId && sq.targetX === null && sq.targetY === null);
+      const tag = `${sq.isPlayerSquad ? '★' : ''}${isDefendingBase ? '🛡' : ''}${alive.total}人`;
       ctx.font = 'bold 11px "Segoe UI", sans-serif';
       const w = Math.max(46, ctx.measureText(tag).width + 12);
       ctx.fillStyle = 'rgba(13, 19, 31, 0.88)';
