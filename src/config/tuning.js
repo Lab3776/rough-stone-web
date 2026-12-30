@@ -151,22 +151,30 @@ export const TUNING = {
       marksman: { name: '疾風連射', cooldownSec: 6.5, targets: 3, damageMult: 1.15, castRange: 270 },
       fighter: { name: '烈風乱舞', cooldownSec: 7.2, radius: 105, damageMult: 1.65, knockback: 55 },
     },
-    kiteMinDist: 145,           // marksman / mage kite backward when enemy is closer than this
-    supportFollowDist: 110,     // support stays near allies
-    tankCoverTriggerDist: 155,  // tank intercepts enemies threatening ally backline within this distance
+    kiteMinDist: 110,           // RS-0003 Req4: 145 -> 110 (don't flee prematurely at mid-range)
+    supportFollowDist: 90,      // RS-0003 Req4: 110 -> 90 (stay close behind allies)
+    tankCoverTriggerDist: 175,  // RS-0003 Req4: 155 -> 175 (reliably peel for nearby backliners)
+    // RS-0003 Req4: Allied AI Cohesion & Backline Positioning
+    cohesionSoftDist: 140,      // soft pull toward allied group centroid
+    cohesionMaxDist: 200,       // normal generals never wander solo beyond this leash
+    backlineBehindDist: 80,     // target offset behind allied frontline for support/mage/marksman
+    backlineMaxDist: 155,       // hard tether keeping backliners close behind allies
+    assassinLeashDist: 235,     // non-outlier assassins dive enemy backline only within teamfight
+    soldierLeashDist: 170,      // soldiers stay cohesive with their commanding general
     normalAttackCooldownSec: 0.52,
-    // AI Personality thresholds (intelligence & aggression 0..100)
-    aiRecklessAggression: 72,
-    aiRecklessMaxInt: 45,
+    // AI Personality Outlier thresholds (intelligence & aggression 0..100)
+    // RS-0003 Req4: Tightened to extreme outliers only (2 of 18 generals: Garrick & Kael)
+    aiRecklessAggression: 88,   // 72 -> 88
+    aiRecklessMaxInt: 32,       // 45 -> 32
     aiDisobeyDefendChance: 0.55,
     // Tactical Order Retreat, Rearguard (殿) & Solo Escape
     retreat: {
       escapeEdgeMargin: 86,         // px from left or bottom edge = ally escape zone
       retreatSpeedBoost: 1.12,      // RS-0003 Req1: 1.08 -> 1.12 for clean retreat cadence at calmer speed
-      disobeyHighAggression: 74,
-      disobeyLowInt: 42,
-      disobeyHighChance: 0.85,      // reckless low-int generals (e.g., Garrick) ignore retreat
-      disobeyMedChance: 0.35,
+      disobeyHighAggression: 88,    // RS-0003 Req4: 74 -> 88 (extreme outliers only)
+      disobeyLowInt: 32,            // RS-0003 Req4: 42 -> 32
+      disobeyHighChance: 0.85,      // extreme reckless outliers (Garrick, Kael) ignore retreat
+      disobeyMedChance: 0,          // RS-0003 Req4: 0.35 -> 0 (normal generals obey orders)
       recklessOnlyFinishSec: 3.5,   // end battle shortly after all obeying units escaped
       soloEscapeMinElapsedSec: 1.0,
       soloEscapeAbandonLossRate: 0.28,

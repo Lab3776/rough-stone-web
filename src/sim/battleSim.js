@@ -148,9 +148,11 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
 
     const n = entries.length;
     entries.forEach(({ gen, isMock }, idx) => {
-      const laneOffset = (idx - (n - 1) / 2) * 118;
-      const gx = clamp(origin.x + perpX * laneOffset, 90, TUNING.battle.arenaWidth - 90);
-      const gy = clamp(origin.y + perpY * laneOffset, 90, TUNING.battle.arenaHeight - 90);
+      const isBack = isBacklineRole(gen.primaryRole || 'fighter');
+      const laneOffset = (idx - (n - 1) / 2) * (isBack ? 54 : 82);
+      const roleDepthShift = isBack ? -54 : 12;
+      const gx = clamp(origin.x + fwdX * roleDepthShift + perpX * laneOffset, 90, TUNING.battle.arenaWidth - 90);
+      const gy = clamp(origin.y + fwdY * roleDepthShift + perpY * laneOffset, 90, TUNING.battle.arenaHeight - 90);
       const tr = TROOP_TYPES[gen.troopType] || TROOP_TYPES.spear;
       const prefAtk = gen.troopType === gen.preferredTroop ? TUNING.battle.preferredTroopAtkBonus : 1.0;
       const prefDef = gen.troopType === gen.preferredTroop ? TUNING.battle.preferredTroopDefBonus : 1.0;
@@ -583,14 +585,100 @@ function isBacklineRole(role) {
   return role === 'support' || role === 'mage' || role === 'marksman';
 }
 
+/**
+ * RS-0003 Req 4: Extreme outlier predicate.
+ * Only rare extreme personalities (aggression >= 88 && intelligence <= 32 — 2 of 18 generals)
+ * disobey orders or break away from allied cohesion.
+ */
+export function isOutlierGeneral(u) {
+  if (!u || !u.isGeneral || u.isProtagonist) return false;
+  return (
+    (u.aggression ?? 50) >= TUNING.battle.aiRecklessAggression &&
+    (u.intelligence ?? 50) <= TUNING.battle.aiRecklessMaxInt
+  );
+}
+
+export function computeTeamAnchors(battle, side) {
+  const isAlly = side === 'ally';
+  const fwdX = isAlly ? 0.85 : -0.85;
+  const fwdY = isAlly ? -0.52 : 0.52;
+  const backX = -fwdX;
+  const backY = -fwdY;
+  const perpX = 0.52;
+  const perpY = 0.85;
+
+  let gxSum = 0, gySum = 0, gWeight = 0;
+  let fxSum = 0, fySum = 0, fWeight = 0;
+  let nonOutlierCount = 0;
+
+  for (const u of battle.units) {
+    if (!isOnField(u) || !u.isGeneral || u.side !== side) continue;
+    if (isOutlierGeneral(u)) continue;
+    const w = u.isProtagonist ? 2.2 : 1.0;
+    gxSum += u.x * w;
+    gySum += u.y * w;
+    gWeight += w;
+    nonOutlierCount++;
+    if (!isBacklineRole(u.primaryRole || 'fighter')) {
+      fxSum += u.x * w;
+      fySum += u.y * w;
+      fWeight += w;
+    }
+  }
+
+  // Fallback if only outliers or soldiers remain
+  if (gWeight <= 0) {
+    for (const u of battle.units) {
+      if (!isOnField(u) || u.side !== side) continue;
+      const w = u.isGeneral ? 2.0 : 0.3;
+      gxSum += u.x * w;
+      gySum += u.y * w;
+      gWeight += w;
+    }
+  }
+  if (gWeight <= 0) return null;
+
+  const groupCenter = { x: gxSum / gWeight, y: gySum / gWeight };
+  const frontlineCenter = fWeight > 0 ? { x: fxSum / fWeight, y: fySum / fWeight } : { ...groupCenter };
+  return {
+    groupCenter,
+    frontlineCenter,
+    nonOutlierCount,
+    fwdX,
+    fwdY,
+    backX,
+    backY,
+    perpX,
+    perpY,
+  };
+}
+
+function findCohesiveEnemyTarget(battle, unit, anchor) {
+  let best = null;
+  let bestScore = Infinity;
+  for (const other of battle.units) {
+    if (!isOnField(other) || other.side === unit.side) continue;
+    const dSelf = dist(unit.x, unit.y, other.x, other.y);
+    const dGroup = anchor ? dist(other.x, other.y, anchor.groupCenter.x, anchor.groupCenter.y) : dSelf;
+    // Strongly prefer enemies engaged near our allied group; still react to immediate threats
+    const score = dSelf <= unit.range + 45 ? dSelf * 0.65 : dSelf + dGroup * 0.6;
+    if (score < bestScore) {
+      bestScore = score;
+      best = other;
+    }
+  }
+  return best ? { target: best, distance: dist(unit.x, unit.y, best.x, best.y) } : { target: null, distance: Infinity };
+}
+
 function findThreatenedAllyAndAttacker(battle, protector) {
   let bestThreat = null;
   let bestAlly = null;
   let bestScore = -Infinity;
-  const triggerD = TUNING.battle.tankCoverTriggerDist || 155;
+  const triggerD = TUNING.battle.tankCoverTriggerDist || 175;
 
   for (const ally of battle.units) {
     if (!isOnField(ally) || !ally.isGeneral || ally.side !== protector.side || ally.uid === protector.uid) continue;
+    if (isOutlierGeneral(ally)) continue;
     const hpRatio = ally.maxHp > 0 ? ally.hp / ally.maxHp : 1;
     const needsCover = isBacklineRole(ally.primaryRole) || hpRatio < 0.62;
     if (!needsCover) continue;
@@ -612,11 +700,17 @@ function findThreatenedAllyAndAttacker(battle, protector) {
   return { ally: bestAlly, threat: bestThreat };
 }
 
-function findAssassinTarget(battle, unit) {
+function findAssassinTarget(battle, unit, anchor = null, isOutlier = false) {
   let best = null;
   let bestScore = -Infinity;
+  const maxLeash = TUNING.battle.assassinLeashDist || 235;
   for (const other of battle.units) {
     if (!isOnField(other) || other.side === unit.side) continue;
+    // Non-outlier assassins only dive enemy backliners near the teamfight (no solo wandering across the map)
+    if (!isOutlier && anchor) {
+      const dFromGroup = dist(other.x, other.y, anchor.groupCenter.x, anchor.groupCenter.y);
+      if (dFromGroup > maxLeash) continue;
+    }
     const d = dist(unit.x, unit.y, other.x, other.y);
     let score = -d * 0.35;
     if (other.isGeneral) {
@@ -635,11 +729,14 @@ function findAssassinTarget(battle, unit) {
   return best ? { target: best, distance: dist(unit.x, unit.y, best.x, best.y) } : { target: null, distance: Infinity };
 }
 
-function findMostInjuredAllyGeneral(battle, unit) {
+function findMostInjuredAllyGeneral(battle, unit, anchor = null) {
   let best = null;
   let lowestRatio = 0.92;
   for (const other of battle.units) {
     if (!isOnField(other) || !other.isGeneral || other.side !== unit.side) continue;
+    if (anchor && isOutlierGeneral(other) && dist(other.x, other.y, anchor.groupCenter.x, anchor.groupCenter.y) > 240) {
+      continue;
+    }
     const ratio = other.maxHp > 0 ? other.hp / other.maxHp : 1;
     if (ratio < lowestRatio) {
       lowestRatio = ratio;
@@ -1026,18 +1123,20 @@ export function stepBattleSim(battle, rawDt) {
   const unitByUid = new Map();
   for (const u of battle.units) unitByUid.set(u.uid, u);
 
+  // RS-0003 Req 4: Precompute allied & enemy team cohesion anchors once per tick
+  const teamAnchors = {
+    ally: computeTeamAnchors(battle, 'ally'),
+    enemy: computeTeamAnchors(battle, 'enemy'),
+  };
+
   // Check retreat-ignore rolls for allied AI generals when order === 'retreat'
+  // Only extreme outliers (isOutlierGeneral) can ignore orders!
   if (battle.order === 'retreat') {
     for (const g of battle.units) {
       if (!isOnField(g) || !g.isGeneral || g.side !== 'ally' || g.isProtagonist || g.retreatChecked) continue;
       g.retreatChecked = true;
       const rc = TUNING.battle.retreat;
-      let disobeyProb = 0;
-      if (g.aggression >= rc.disobeyHighAggression && g.intelligence <= rc.disobeyLowInt) {
-        disobeyProb = rc.disobeyHighChance;
-      } else if (g.aggression >= 68 && g.intelligence <= 52) {
-        disobeyProb = rc.disobeyMedChance;
-      }
+      const disobeyProb = isOutlierGeneral(g) ? rc.disobeyHighChance : (rc.disobeyMedChance || 0);
       if (disobeyProb > 0 && Math.random() < disobeyProb) {
         g.retreatIgnored = true;
         g.shoutText = '撤退だと！？腰抜けめ、俺は突っ込むぞ！';
@@ -1139,8 +1238,7 @@ export function stepBattleSim(battle, rawDt) {
       }
     } else if (u.isGeneral && u.side === 'ally' && effectiveOrder === 'defend') {
       if (
-        u.aggression >= TUNING.battle.aiRecklessAggression &&
-        u.intelligence <= TUNING.battle.aiRecklessMaxInt &&
+        isOutlierGeneral(u) &&
         !u.recklessMode &&
         Math.random() < TUNING.battle.aiDisobeyDefendChance * dt * 2
       ) {
@@ -1211,86 +1309,121 @@ export function stepBattleSim(battle, rawDt) {
       }
     }
 
-    // MOBA Role-Driven Target Selection & Positioning
+    // MOBA Role-Driven Target Selection & Team Cohesion Positioning (RS-0003 Req 4)
     // Crucial: When allies are retreating, pursuing enemies ALWAYS target the nearest on-field opponent
     // so the protagonist can genuinely hold the Rearguard (殿) and draw pursuers!
+    const anchor = teamAnchors[u.side];
+    const isOutlier = u.isGeneral && isOutlierGeneral(u);
+    const isPursuingRetreat = u.side === 'enemy' && battle.order === 'retreat';
+
     let target = nearest.target;
     let distance = nearest.distance;
+    if (u.isGeneral && !isOutlier && !isPursuingRetreat && anchor) {
+      const cohesive = findCohesiveEnemyTarget(battle, u, anchor);
+      if (cohesive.target) {
+        target = cohesive.target;
+        distance = cohesive.distance;
+      }
+    }
+
     let goalX = target.x;
     let goalY = target.y;
     let shouldHold = false;
     let kiteAway = false;
-    const isPursuingRetreat = u.side === 'enemy' && battle.order === 'retreat';
+    let backlineSpot = null;
 
-    if (u.isGeneral && effectiveOrder !== 'defend' && !isPursuingRetreat) {
+    if (u.isGeneral && !isPursuingRetreat) {
       const pRole = u.primaryRole || 'fighter';
       const sRole = u.secondaryRole || '';
 
-      // 1) Tank (or Fighter/Tank) covers threatened backline/low-HP allies!
-      if (pRole === 'tank' || sRole === 'tank') {
-        const { ally: threatenedAlly, threat } = findThreatenedAllyAndAttacker(battle, u);
-        if (threat && threatenedAlly) {
-          target = threat;
-          distance = dist(u.x, u.y, threat.x, threat.y);
-          goalX = threat.x;
-          goalY = threat.y;
-          if ((u.coverShoutCd || 0) <= 0) {
-            u.coverShoutCd = 4.5;
-            u.shoutText = `${threatenedAlly.name}をカバー！`;
-            u.shoutTimer = 1.9;
-            addEffect(battle, {
-              type: 'coverLine',
-              x1: u.x,
-              y1: u.y - 20,
-              x2: threatenedAlly.x,
-              y2: threatenedAlly.y - 20,
-              color: '#5cb8ff',
-              life: 0.45,
-              maxLife: 0.45,
-            });
-            battle.roleEvents.push({
-              type: 'cover',
-              generalName: u.name,
-              targetName: threatenedAlly.name,
-              time: battle.elapsedSec,
-            });
+      // Compute close backline anchor behind allied frontline for support/mage/marksman
+      if (anchor && isBacklineRole(pRole) && !isOutlier) {
+        const laneSpread = ((u.uid % 3) - 1) * 32;
+        const behindD = TUNING.battle.backlineBehindDist || 88;
+        backlineSpot = {
+          x: clamp(anchor.frontlineCenter.x + anchor.backX * behindD + anchor.perpX * laneSpread, 75, TUNING.battle.arenaWidth - 75),
+          y: clamp(anchor.frontlineCenter.y + anchor.backY * behindD + anchor.perpY * laneSpread, 75, TUNING.battle.arenaHeight - 75),
+        };
+      }
+
+      if (effectiveOrder !== 'defend') {
+        // 1) Tank (or Fighter/Tank) covers threatened backline/low-HP allies!
+        if (pRole === 'tank' || sRole === 'tank') {
+          const { ally: threatenedAlly, threat } = findThreatenedAllyAndAttacker(battle, u);
+          if (threat && threatenedAlly) {
+            target = threat;
+            distance = dist(u.x, u.y, threat.x, threat.y);
+            goalX = threat.x;
+            goalY = threat.y;
+            if ((u.coverShoutCd || 0) <= 0) {
+              u.coverShoutCd = 4.5;
+              u.shoutText = `${threatenedAlly.name}をカバー！`;
+              u.shoutTimer = 1.9;
+              addEffect(battle, {
+                type: 'coverLine',
+                x1: u.x,
+                y1: u.y - 20,
+                x2: threatenedAlly.x,
+                y2: threatenedAlly.y - 20,
+                color: '#5cb8ff',
+                life: 0.45,
+                maxLife: 0.45,
+              });
+              battle.roleEvents.push({
+                type: 'cover',
+                generalName: u.name,
+                targetName: threatenedAlly.name,
+                time: battle.elapsedSec,
+              });
+            }
           }
         }
-      }
 
-      // 2) Assassin hunts enemy backline (Marksman / Mage / Support)
-      if (pRole === 'assassin' || (sRole === 'assassin' && pRole === 'fighter' && distance > 110)) {
-        const prey = findAssassinTarget(battle, u);
-        if (prey.target) {
-          target = prey.target;
-          distance = prey.distance;
-          goalX = target.x;
-          goalY = target.y;
-        }
-      }
-
-      // 3) Support stays near injured ally general to heal & buff
-      if (pRole === 'support') {
-        const injured = findMostInjuredAllyGeneral(battle, u);
-        if (injured && injured.uid !== u.uid) {
-          const dToAlly = dist(u.x, u.y, injured.x, injured.y);
-          if (dToAlly > TUNING.battle.supportFollowDist) {
-            // Stay slightly behind ally toward own base
-            const backX = u.side === 'ally' ? -55 : 55;
-            const backY = u.side === 'ally' ? 35 : -35;
-            goalX = clamp(injured.x + backX, 60, TUNING.battle.arenaWidth - 60);
-            goalY = clamp(injured.y + backY, 60, TUNING.battle.arenaHeight - 60);
+        // 2) Assassin hunts enemy backline (non-outliers stay within teamfight leash; outliers dive freely!)
+        if (pRole === 'assassin' || (sRole === 'assassin' && pRole === 'fighter' && (isOutlier || distance > 110))) {
+          const prey = findAssassinTarget(battle, u, anchor, isOutlier);
+          if (prey.target) {
+            target = prey.target;
+            distance = prey.distance;
+            goalX = target.x;
+            goalY = target.y;
           }
         }
-        if (nearest.distance < TUNING.battle.kiteMinDist * 0.85) {
-          kiteAway = true;
-        }
-      }
 
-      // 4) Marksman & Mage keep safe distance (kiting when melee approaches!)
-      if (pRole === 'marksman' || pRole === 'mage') {
-        if (nearest.distance < TUNING.battle.kiteMinDist) {
-          kiteAway = true;
+        // 3) Support stays closely behind injured ally or allied frontline (never isolated!)
+        if (pRole === 'support' && !isOutlier) {
+          const injured = findMostInjuredAllyGeneral(battle, u, anchor);
+          const supportAnchor = injured && injured.uid !== u.uid
+            ? {
+                x: clamp(injured.x + (anchor ? anchor.backX * 62 : (u.side === 'ally' ? -52 : 52)), 75, TUNING.battle.arenaWidth - 75),
+                y: clamp(injured.y + (anchor ? anchor.backY * 62 : (u.side === 'ally' ? 32 : -32)), 75, TUNING.battle.arenaHeight - 75),
+              }
+            : backlineSpot;
+          if (supportAnchor) {
+            backlineSpot = supportAnchor;
+            goalX = supportAnchor.x;
+            goalY = supportAnchor.y;
+          }
+          const dFront = anchor ? dist(u.x, u.y, anchor.frontlineCenter.x, anchor.frontlineCenter.y) : 0;
+          if (nearest.distance < TUNING.battle.kiteMinDist * 0.9 && dFront < (TUNING.battle.backlineMaxDist || 165) - 18) {
+            kiteAway = true;
+          }
+        }
+
+        // 4) Marksman & Mage stay behind frontline at close-support distance (never kite into far corners!)
+        if ((pRole === 'marksman' || pRole === 'mage') && !isOutlier) {
+          const dFront = anchor ? dist(u.x, u.y, anchor.frontlineCenter.x, anchor.frontlineCenter.y) : 0;
+          const maxBackD = TUNING.battle.backlineMaxDist || 165;
+          if (nearest.distance < TUNING.battle.kiteMinDist && dFront < maxBackD - 18) {
+            kiteAway = true;
+          } else if (backlineSpot) {
+            // Stay near backlineSpot behind allies while engaging enemies in range
+            const dSpot = dist(u.x, u.y, backlineSpot.x, backlineSpot.y);
+            if (dFront > maxBackD || dSpot > 55) {
+              goalX = backlineSpot.x;
+              goalY = backlineSpot.y;
+            }
+          }
         }
       }
 
@@ -1310,31 +1443,99 @@ export function stepBattleSim(battle, rawDt) {
     }
 
     if (effectiveOrder === 'defend') {
-      const anchor = u.isGeneral ? { x: u.homeX, y: u.homeY } : unitByUid.get(u.leaderUid) || { x: u.x, y: u.y };
-      const distFromAnchor = dist(u.x, u.y, anchor.x, anchor.y);
-      if (distance > 220 || distFromAnchor > 170) {
-        goalX = anchor.x + (u.isGeneral ? 0 : (u.offsetFwd || 0) * 0.4);
-        goalY = anchor.y + (u.isGeneral ? 0 : (u.offsetPerp || 0) * 0.4);
+      // Cohesive defense: rally near allied group / protagonist rather than scattered spawn corners!
+      let defAnchor;
+      if (u.isGeneral) {
+        if (backlineSpot) {
+          defAnchor = backlineSpot;
+        } else if (u.isProtagonist) {
+          defAnchor = { x: u.homeX, y: u.homeY };
+        } else if (anchor) {
+          const spread = ((u.uid % 5) - 2) * 28;
+          defAnchor = {
+            x: clamp(anchor.frontlineCenter.x + anchor.perpX * spread, 70, TUNING.battle.arenaWidth - 70),
+            y: clamp(anchor.frontlineCenter.y + anchor.perpY * spread, 70, TUNING.battle.arenaHeight - 70),
+          };
+        } else {
+          defAnchor = { x: u.homeX, y: u.homeY };
+        }
+      } else {
+        defAnchor = unitByUid.get(u.leaderUid) || { x: u.x, y: u.y };
+      }
+      const distFromAnchor = dist(u.x, u.y, defAnchor.x, defAnchor.y);
+      const maxDefLeash = u.isGeneral ? 135 : 120;
+      if (distance > 235 || distFromAnchor > maxDefLeash) {
+        goalX = defAnchor.x + (u.isGeneral ? 0 : (u.offsetFwd || 0) * 0.35);
+        goalY = defAnchor.y + (u.isGeneral ? 0 : (u.offsetPerp || 0) * 0.35);
         if (dist(u.x, u.y, goalX, goalY) < 22) shouldHold = true;
       }
     } else if (kiteAway) {
-      // Step away from nearest threat toward own side while firing
+      // Kite toward allied backlineSpot (55%) + away from threat (45%), NEVER fleeing off alone!
       const awayX = u.x - nearest.target.x;
       const awayY = u.y - nearest.target.y;
       const len = Math.max(1, Math.hypot(awayX, awayY));
-      goalX = clamp(u.x + (awayX / len) * 120, 60, TUNING.battle.arenaWidth - 60);
-      goalY = clamp(u.y + (awayY / len) * 120, 60, TUNING.battle.arenaHeight - 60);
-    } else if (!u.isGeneral && effectiveOrder === 'auto') {
-      // Soldiers prefer staying loosely near their general until enemy is close
+      const stepAwayX = clamp(u.x + (awayX / len) * 95, 65, TUNING.battle.arenaWidth - 65);
+      const stepAwayY = clamp(u.y + (awayY / len) * 95, 65, TUNING.battle.arenaHeight - 65);
+      if (backlineSpot) {
+        goalX = clamp(backlineSpot.x * 0.58 + stepAwayX * 0.42, 65, TUNING.battle.arenaWidth - 65);
+        goalY = clamp(backlineSpot.y * 0.58 + stepAwayY * 0.42, 65, TUNING.battle.arenaHeight - 65);
+      } else {
+        goalX = stepAwayX;
+        goalY = stepAwayY;
+      }
+    } else if (u.isGeneral && !isOutlier && !isPursuingRetreat && anchor && anchor.nonOutlierCount >= 2) {
+      // Apply cohesive tether so normal generals stick with the allied group and backliners stay behind frontline
+      if (backlineSpot) {
+        const dFront = dist(u.x, u.y, anchor.frontlineCenter.x, anchor.frontlineCenter.y);
+        const relFwd = (u.x - anchor.frontlineCenter.x) * anchor.fwdX + (u.y - anchor.frontlineCenter.y) * anchor.fwdY;
+        const maxBackD = TUNING.battle.backlineMaxDist || 165;
+        if (dFront > maxBackD || relFwd > 28) {
+          // Pull back to behind-frontline position!
+          goalX = backlineSpot.x;
+          goalY = backlineSpot.y;
+        } else if (distance > u.range) {
+          // Move with backlineSpot as frontline advances
+          goalX = backlineSpot.x;
+          goalY = backlineSpot.y;
+        } else if (dist(u.x, u.y, backlineSpot.x, backlineSpot.y) < 26) {
+          shouldHold = true;
+        }
+      } else if (!u.isProtagonist) {
+        const dGroup = dist(u.x, u.y, anchor.groupCenter.x, anchor.groupCenter.y);
+        const maxCoh = TUNING.battle.cohesionMaxDist || 200;
+        const softCoh = TUNING.battle.cohesionSoftDist || 140;
+        if (dGroup > maxCoh) {
+          // Hard cohesion pull back toward allied group
+          goalX = anchor.groupCenter.x * 0.72 + target.x * 0.28;
+          goalY = anchor.groupCenter.y * 0.72 + target.y * 0.28;
+        } else if (dGroup > softCoh && distance > u.range + 25) {
+          // Soft blend toward allied group so squad advances together
+          goalX = goalX * 0.62 + anchor.groupCenter.x * 0.38;
+          goalY = goalY * 0.62 + anchor.groupCenter.y * 0.38;
+        }
+      }
+    } else if (!u.isGeneral && (effectiveOrder === 'auto' || effectiveOrder === 'attack')) {
+      // Soldiers stay tighter with their commanding general
       const leader = unitByUid.get(u.leaderUid);
-      if (leader && leader.alive && distance > 240) {
-        goalX = leader.x + (u.side === 'ally' ? 32 : -32) + (u.offsetPerp || 0) * 0.55;
-        goalY = leader.y + (u.side === 'ally' ? -20 : 20) + (u.offsetFwd || 0) * 0.35;
+      const solLeash = TUNING.battle.soldierLeashDist || 170;
+      if (leader && isOnField(leader)) {
+        const dLeader = dist(u.x, u.y, leader.x, leader.y);
+        if (dLeader > solLeash + 25 || (distance > solLeash && dLeader > 85)) {
+          goalX = leader.x + (u.side === 'ally' ? 28 : -28) + (u.offsetPerp || 0) * 0.5;
+          goalY = leader.y + (u.side === 'ally' ? -18 : 18) + (u.offsetFwd || 0) * 0.3;
+        }
       }
     }
 
-    // Attack if in range (ranged kiting units still step back between shots!)
-    if (distance <= u.range && (!kiteAway || u.attackCd <= 0)) {
+    // Attack if in range (if a backliner drifted too far from frontline, prioritize rejoining first!)
+    const backlineDistFromFront =
+      backlineSpot && anchor
+        ? dist(u.x, u.y, anchor.frontlineCenter.x, anchor.frontlineCenter.y)
+        : 0;
+    const backlineTooFar =
+      Boolean(backlineSpot && anchor) &&
+      backlineDistFromFront > (TUNING.battle.backlineMaxDist || 155);
+    if (distance <= u.range && !backlineTooFar && (!kiteAway || u.attackCd <= 0)) {
       u.vx = 0;
       u.vy = 0;
       u.facingX = target.x - u.x;
@@ -1370,8 +1571,15 @@ export function stepBattleSim(battle, rawDt) {
       const dx = goalX - u.x;
       const dy = goalY - u.y;
       const d = Math.max(1, Math.hypot(dx, dy));
-      // Add light flank bias for smart generals/cavalry
-      const moveBoost = effectiveOrder === 'attack' ? 1.15 : 1.0;
+      // Modest formation catch-up hustle when rejoining allied group/frontline so slower troops keep pace
+      const catchingUp =
+        u.isGeneral &&
+        !isOutlier &&
+        anchor &&
+        (backlineTooFar ||
+          (backlineSpot && backlineDistFromFront > (TUNING.battle.backlineBehindDist || 80) + 35) ||
+          (!backlineSpot && !u.isProtagonist && dist(u.x, u.y, anchor.groupCenter.x, anchor.groupCenter.y) > (TUNING.battle.cohesionMaxDist || 200)));
+      const moveBoost = effectiveOrder === 'attack' ? 1.15 : catchingUp ? 1.18 : 1.0;
       u.vx = (dx / d) * u.speed * moveBoost;
       u.vy = (dy / d) * u.speed * moveBoost;
       u.x = clamp(u.x + u.vx * dt, 36, TUNING.battle.arenaWidth - 36);
