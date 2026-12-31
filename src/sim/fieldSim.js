@@ -46,6 +46,18 @@ export function findNearestBase(state, x, y, maxRadius = TUNING.field.baseIntera
   return best;
 }
 
+/**
+ * Finds a safe regroup base currently owned by `factionId` (prefers capitalBaseId).
+ * Returns null if the faction currently owns zero bases.
+ */
+export function findFactionRegroupBase(state, factionId) {
+  if (!state?.bases || !factionId) return null;
+  const capId = state.factions?.[factionId]?.capitalBaseId;
+  const capBase = capId ? state.bases[capId] : null;
+  if (capBase && capBase.owner === factionId) return capBase;
+  return Object.values(state.bases).find((b) => b.owner === factionId) || null;
+}
+
 export function isNearRoad(state, x, y) {
   const bases = state.bases;
   for (const b of Object.values(bases)) {
@@ -868,14 +880,50 @@ export function stepFieldSim(state, rawDt, callbacks = {}) {
     processPeriodicIncome(state);
     stepProtagonistDaily(state);
 
-    // Injury recovery countdown for generals
+    // Injury recovery countdown for generals (RS-0006 Req 2: never re-materialize a wiped
+    // AI squad onto a base that was captured by another faction during injury recovery)
+    const wipedSquadIds = new Set(
+      Object.values(state.squads)
+        .filter((sq) => getSquadAliveCount(state, sq).generals === 0)
+        .map((sq) => sq.id)
+    );
+    const recoveryVision = computeFieldVisionSnapshot(state);
     for (const g of Object.values(state.generals)) {
       if (g.status === 'injured') {
         g.injuryDays = Math.max(0, (g.injuryDays || 1) - 1);
         if (g.injuryDays <= 0) {
+          const sq = g.squadId ? state.squads[g.squadId] : null;
+          if (sq && wipedSquadIds.has(sq.id)) {
+            const curBase = findNearestBase(state, sq.x, sq.y, TUNING.field.baseInteractRadius);
+            const onOwnBase = Boolean(curBase && curBase.owner === sq.factionId);
+            if (!onOwnBase) {
+              const regroupBase = findFactionRegroupBase(state, sq.factionId);
+              if (regroupBase) {
+                sq.x = regroupBase.x;
+                sq.y = regroupBase.y;
+                sq.stationedBaseId = regroupBase.id;
+                sq.targetX = null;
+                sq.targetY = null;
+                sq.targetBaseId = null;
+                sq.targetSquadId = null;
+                sq.vx = 0;
+                sq.vy = 0;
+              } else if (!sq.isPlayerSquad && !g.isProtagonist) {
+                // Faction owns 0 bases: do not materialize an enemy squad inside non-owned territory
+                g.injuryDays = 1;
+                continue;
+              }
+            }
+            wipedSquadIds.delete(sq.id);
+          }
           g.status = 'alive';
           g.hp = g.maxHp;
-          pushLog(state, `【復帰】${g.name} の傷が癒え、戦線へ復帰した。`, 'good');
+          if (
+            g.factionId === state.playerFactionId ||
+            (sq && isPointInFieldVision(recoveryVision, sq.x, sq.y))
+          ) {
+            pushLog(state, `【復帰】${g.name} の傷が癒え、戦線へ復帰した。`, 'good');
+          }
         }
       }
     }

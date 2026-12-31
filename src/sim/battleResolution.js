@@ -7,7 +7,7 @@
 import { TUNING } from '../config/tuning.js';
 import { pushLog, getSquadAliveCount } from '../core/state.js';
 import { applyGeneralLevelUp, syncGeneralDerivedStats, formatGainsText } from '../core/stats.js';
-import { applyFieldPush, captureSquadPushIntent } from './fieldSim.js';
+import { applyFieldPush, captureSquadPushIntent, findFactionRegroupBase } from './fieldSim.js';
 
 export function grantGeneralXp(state, general, xpAmount) {
   if (!general || general.status === 'dead') return [];
@@ -289,15 +289,23 @@ export function applyBattleResultToState(state, battle) {
     );
   }
 
-  // If a squad has zero alive generals left (all injured/captured), teleport to friendly capital to regroup
+  // If a squad has zero alive generals left (all injured/captured), regroup at friendly capital (or owned base)
   for (const sq of [allySquad, enemySquad]) {
     if (!sq) continue;
     if (getSquadAliveCount(state, sq).generals === 0) {
-      const cap = Object.values(state.bases).find((b) => b.owner === sq.factionId);
+      sq.targetX = null;
+      sq.targetY = null;
+      sq.targetBaseId = null;
+      sq.targetSquadId = null;
+      sq.vx = 0;
+      sq.vy = 0;
+      const cap = findFactionRegroupBase(state, sq.factionId);
       if (cap) {
         sq.x = cap.x;
         sq.y = cap.y;
         sq.stationedBaseId = cap.id;
+      } else {
+        sq.stationedBaseId = null;
       }
     }
   }
