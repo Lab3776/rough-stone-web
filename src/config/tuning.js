@@ -271,6 +271,8 @@ export const TUNING = {
   vision: {
     // Req 1: Field vision (AoE3-inspired local LOS around player character)
     fieldPlayerRadius: 320,         // px (~50% of 1280px screen width; ~4.8s warning at 66px/s)
+    fieldBaseRadius: 130,           // RS-0006 Req 1: narrow permanent watch vision around player-owned bases (40.6% of 320px)
+    fieldBaseFogFeatherPx: 30,      // compact soft fog transition suited for narrow 130px base watch circle
     fieldFogFeatherPx: 56,          // soft radial fog edge transition
     fieldFogDarkness: 0.68,         // shroud opacity over unexplored/out-of-vision map (terrain & base spots faintly visible)
     fieldOutOfBoundsBg: '#0c131f',  // void/sea margin beyond 2400x1500 map so player stays centered near edges

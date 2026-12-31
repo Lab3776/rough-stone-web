@@ -769,7 +769,10 @@ function stepBaseCaptures(state, dt, callbacks, visionSnapshot) {
         base.owner = facId;
         base.captureProgress = 0;
         base.capturingFaction = null;
-        const inVision = isPointInFieldVision(visionSnapshot, base.x, base.y);
+        // Recompute vision after ownership flip so a newly captured player base
+        // gains narrow vision immediately, and a lost player base loses vision immediately.
+        const postCapVision = computeFieldVisionSnapshot(state);
+        const inVision = isPointInFieldVision(postCapVision, base.x, base.y);
         if (inVision) {
           const facName = state.factions[facId]?.name || facId;
           pushLog(
@@ -778,7 +781,7 @@ function stepBaseCaptures(state, dt, callbacks, visionSnapshot) {
             facId === state.playerFactionId ? 'good' : 'danger'
           );
         } else {
-          enqueueDistantIntelEvent(state, visionSnapshot, {
+          enqueueDistantIntelEvent(state, postCapVision, {
             kind: 'base_captured',
             subjectKey: `base_cap_${base.id}`,
             x: base.x,

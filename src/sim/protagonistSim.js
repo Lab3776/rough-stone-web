@@ -7,6 +7,7 @@ import { TUNING } from '../config/tuning.js';
 import { RANKS } from '../data/worldData.js';
 import { pushLog, getProtagonistRankInfo } from '../core/state.js';
 import { issueMoveOrder, dist } from './fieldSim.js';
+import { updateFieldVisionMemory } from './visionSim.js';
 
 export function getProtagonistGeneral(state) {
   return state.generals[state.protagonist.generalId];
@@ -196,6 +197,7 @@ export function defectProtagonistToFaction(state, targetFactionId) {
     }
   }
 
+  updateFieldVisionMemory(state);
   pushLog(
     state,
     `【寝返り】レンは${oldFacName}を見限り、${targetFac.name}へ寝返った！（敵味方輪郭色が反転）`,

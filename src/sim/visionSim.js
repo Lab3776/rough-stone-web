@@ -78,15 +78,18 @@ export function ensureVisionState(state) {
 
 /**
  * Computes active field vision circles for the player:
- * - Req 1: Player anchor squad's own vision circle (fieldPlayerRadius).
- * - Req 2: Nearby coordinated allied squads within allyLinkRange contribute
+ * - RS-0005 Req 1: Player anchor squad's own vision circle (fieldPlayerRadius).
+ * - RS-0005 Req 2: Nearby coordinated allied squads within allyLinkRange contribute
  *          their own vision circle (fieldAllyRadius).
+ * - RS-0006 Req 1: Each player-owned base contributes a narrow watch vision circle
+ *          (fieldBaseRadius, strictly player-owned only; disappears if captured).
  */
 export function computeFieldVisionSnapshot(state) {
   ensureVisionState(state);
   const anchor = getFieldCameraAnchorSquad(state);
   const sources = [];
   const linkedAllyIds = [];
+  const baseVisionIds = [];
 
   if (anchor) {
     sources.push({
@@ -119,18 +122,49 @@ export function computeFieldVisionSnapshot(state) {
     }
   }
 
+  // RS-0006 Req 1: Narrow permanent vision around each player-owned base only
+  const baseRadius = TUNING.vision.fieldBaseRadius ?? 130;
+  for (const base of Object.values(state.bases || {})) {
+    if (base.owner !== state.playerFactionId) continue;
+    baseVisionIds.push(base.id);
+    sources.push({
+      baseId: base.id,
+      x: base.x,
+      y: base.y,
+      radius: baseRadius,
+      kind: 'base',
+    });
+  }
+
   return {
     anchorSquadId: anchor?.id || null,
     anchorX: anchor?.x ?? TUNING.field.mapWidth * 0.5,
     anchorY: anchor?.y ?? TUNING.field.mapHeight * 0.5,
     sources,
     linkedAllyIds,
+    baseVisionIds,
   };
 }
 
 export function isPointInFieldVision(snapshot, x, y) {
   if (!snapshot || !snapshot.sources?.length) return false;
   for (const src of snapshot.sources) {
+    if (dist(src.x, src.y, x, y) <= src.radius) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks whether (x, y) is inside direct squad vision (player or linked ally),
+ * excluding remote player-owned base watch circles. Used by delayed courier/spy
+ * reports so distant off-screen player bases still dispatch attack warnings.
+ */
+export function isPointInSquadVision(snapshot, x, y) {
+  if (!snapshot || !snapshot.sources?.length) return false;
+  for (const src of snapshot.sources) {
+    if (src.kind === 'base') continue;
     if (dist(src.x, src.y, x, y) <= src.radius) {
       return true;
     }

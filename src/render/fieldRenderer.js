@@ -166,6 +166,7 @@ export class FieldRenderer {
       anchorScreen: { x: Number(anchorScreen.x.toFixed(2)), y: Number(anchorScreen.y.toFixed(2)) },
       visionSources: snapshot.sources.map((s) => ({ ...s })),
       linkedAllyIds: [...snapshot.linkedAllyIds],
+      baseVisionIds: [...(snapshot.baseVisionIds || [])],
       allyGhosts: allyGhosts.map((g) => ({ ...g })),
       rumorMarkers: rumorMarkers.map((r) => ({ ...r })),
       visibleSquadIds: squadVisibility.visibleSquadIds,
@@ -187,13 +188,16 @@ export class FieldRenderer {
     fCtx.fillStyle = `rgba(9, 14, 24, ${darkness})`;
     fCtx.fillRect(0, 0, viewW, viewH);
 
-    // Cut smooth vision circles for player & any linked vision sources
+    // Cut smooth vision circles for player, linked allies, and player-owned bases
     fCtx.globalCompositeOperation = 'destination-out';
+    const baseFeather = TUNING.vision.fieldBaseFogFeatherPx ?? 30;
     for (const src of snapshot.sources) {
       const sx = src.x - this.camera.x;
       const sy = src.y - this.camera.y;
-      const rOuter = src.radius + 10;
-      const rInner = Math.max(12, src.radius - feather);
+      const isBase = src.kind === 'base';
+      const srcFeather = isBase ? baseFeather : feather;
+      const rOuter = src.radius + (isBase ? 6 : 10);
+      const rInner = Math.max(12, src.radius - srcFeather);
       const grad = fCtx.createRadialGradient(sx, sy, rInner, sx, sy, rOuter);
       grad.addColorStop(0, 'rgba(0, 0, 0, 1)');
       grad.addColorStop(0.72, 'rgba(0, 0, 0, 0.78)');
@@ -215,9 +219,11 @@ export class FieldRenderer {
       ctx.strokeStyle =
         src.kind === 'player'
           ? 'rgba(166, 214, 255, 0.24)'
-          : 'rgba(110, 232, 185, 0.22)';
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([7, 7]);
+          : src.kind === 'ally'
+          ? 'rgba(110, 232, 185, 0.22)'
+          : 'rgba(246, 210, 120, 0.28)';
+      ctx.lineWidth = src.kind === 'base' ? 1.4 : 1.5;
+      ctx.setLineDash(src.kind === 'base' ? [5, 5] : [7, 7]);
       ctx.beginPath();
       ctx.arc(sx, sy, src.radius, 0, Math.PI * 2);
       ctx.stroke();

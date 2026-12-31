@@ -7,7 +7,7 @@
 
 import { TUNING } from '../config/tuning.js';
 import { getSquadAliveCount, pushLog } from '../core/state.js';
-import { isPointInFieldVision } from './visionSim.js';
+import { isPointInFieldVision, isPointInSquadVision } from './visionSim.js';
 
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
@@ -103,8 +103,8 @@ export function enqueueDistantIntelEvent(state, visionSnapshot, event) {
   const profile = getReportProfile(state);
   const nowSec = state.totalElapsedSec || 0;
 
-  // Never report events already directly inside player/linked vision
-  if (isPointInFieldVision(visionSnapshot, event.x, event.y)) {
+  // Never report events already directly inside player/linked squad vision
+  if (isPointInSquadVision(visionSnapshot, event.x, event.y)) {
     return null;
   }
 
@@ -219,10 +219,10 @@ export function stepIntelReports(state, dt, visionSnapshot) {
     intel.pollTimerSec = profile.pollIntervalSec;
     let emitted = 0;
 
-    // 2a) Check bases under attack or threat outside vision
+    // 2a) Check bases under attack or threat outside direct squad vision
     for (const base of Object.values(state.bases || {})) {
       if (emitted >= profile.maxPerPoll) break;
-      if (isPointInFieldVision(visionSnapshot, base.x, base.y)) continue;
+      if (isPointInSquadVision(visionSnapshot, base.x, base.y)) continue;
 
       let threateningEnemy = null;
       if (base.captureProgress > 0 && base.capturingFaction && base.capturingFaction !== state.playerFactionId) {
