@@ -86,8 +86,8 @@ export const TUNING = {
     arenaWidth: 1600,
     arenaHeight: 1000,
     // RS-0005 Req 4: Allies spawn bottom-left, enemies top-right within initial battle sight (no AoE off-vision start)
-    allySpawnOrigin: { x: 565, y: 635 },
-    enemySpawnOrigin: { x: 850, y: 490 },
+    allySpawnOrigin: { x: 525, y: 655 },
+    enemySpawnOrigin: { x: 865, y: 475 },
     maxGeneralsPerSquad: 5,
     maxSoldiersPerGeneral: 10,  // 5 * (1 + 10) = 55 per side
     durationSec: 60,            // ~1 minute target per battle (SPEC §2)
@@ -170,6 +170,7 @@ export const TUNING = {
     assassinLeashDist: 235,     // non-outlier assassins dive enemy backline only within teamfight
     soldierLeashDist: 170,      // soldiers stay cohesive with their commanding general
     normalAttackCooldownSec: 0.52,
+    autoDashMinElapsedSec: 1.8, // prevent frame-0 auto-dash solo suicide when enemies start in sight
     // AI Personality Outlier thresholds (intelligence & aggression 0..100)
     // RS-0003 Req4: Tightened to extreme outliers only (2 of 18 generals: Garrick & Kael)
     aiRecklessAggression: 88,   // 72 -> 88
@@ -313,13 +314,13 @@ export const TUNING = {
       },
     },
     // Req 4: Battle vision (zoomed-in, wider than field 320px, hides off-screen/rear/reinforcements)
-    battleVisionRadius: 410,        // px (> fieldPlayerRadius 320px)
-    battleVisionForwardBias: 75,    // px forward shift along facing -> 485px ahead, 335px behind
+    battleVisionRadius: 420,        // px (> fieldPlayerRadius 320px)
+    battleVisionForwardBias: 75,    // px forward shift along facing -> 495px ahead, 345px behind
     battleFogFeatherPx: 64,         // soft battle fog radial edge
     battleFogDarkness: 0.74,        // deep shroud over unseen rear/flanks/reinforcements
-    battleZoomDesktop: 1.12,        // zoomed-in feel on desktop (>= 900px)
-    battleZoomMobileLand: 0.88,     // mobile landscape zoom
-    battleZoomMobilePort: 0.68,     // mobile portrait zoom
+    battleZoomDesktop: 1.10,        // zoomed-in feel on desktop (>= 900px)
+    battleZoomMobileLand: 0.84,     // mobile landscape zoom
+    battleZoomMobilePort: 0.64,     // mobile portrait zoom
     battleOutOfBoundsBg: '#162219', // perimeter background outside arena so protagonist stays centered
   },
 

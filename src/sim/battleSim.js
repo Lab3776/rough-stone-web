@@ -1558,7 +1558,12 @@ export function stepBattleSim(battle, rawDt) {
         battle.input.skillRequested = 'cleave';
       } else if (u.hp < u.maxHp * 0.72 && battle.skillCooldowns.rally <= 0) {
         battle.input.skillRequested = 'rally';
-      } else if (distance > 125 && distance < 260 && battle.skillCooldowns.dash <= 0) {
+      } else if (
+        battle.elapsedSec >= (TUNING.battle.autoDashMinElapsedSec ?? 1.8) &&
+        distance > 125 &&
+        distance < 260 &&
+        battle.skillCooldowns.dash <= 0
+      ) {
         battle.input.skillRequested = 'dash';
       }
     }

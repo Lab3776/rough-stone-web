@@ -943,12 +943,26 @@ html, body {
   .battle-side-hint {
     display: none;
   }
+  .battle-top-hud {
+    padding: 5px 9px;
+    gap: 4px;
+  }
+  .battle-score-row {
+    font-size: 11px;
+    gap: 4px;
+  }
+  .battle-score-row > span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .battle-orders-bar {
-    top: 76px;
+    top: 84px;
+    gap: 4px;
   }
   .battle-levelup-bar {
     bottom: auto;
-    top: 122px;
+    top: 126px;
     max-width: calc(100vw - 16px);
   }
   .toast-container {
