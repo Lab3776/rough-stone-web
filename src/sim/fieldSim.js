@@ -12,6 +12,7 @@ import { computeSoldierStatsForGeneral } from '../core/stats.js';
 import { processPeriodicIncome } from './domesticSim.js';
 import { stepProtagonistDaily, checkLordOrderCompletion } from './protagonistSim.js';
 import { evaluateBaseDefenseRetreat } from './defenseRetreat.js';
+import { updateFieldVisionMemory, isPointInFieldVision } from './visionSim.js';
 
 export function dist(x1, y1, x2, y2) {
   return Math.hypot(x2 - x1, y2 - y1);
@@ -719,7 +720,7 @@ function resolveAiSkirmish(state, sqA, sqB) {
   pushLog(state, `【各地の戦況】${winner.name}（残${Math.max(aliveA, aliveB)}）と ${loser.name}（残${Math.min(aliveA, aliveB)}）が交戦！`, 'warn');
 }
 
-function stepBaseCaptures(state, dt, callbacks) {
+function stepBaseCaptures(state, dt, callbacks, visionSnapshot) {
   const squads = Object.values(state.squads).filter((s) => getSquadAliveCount(state, s).generals > 0);
 
   for (const base of Object.values(state.bases)) {
@@ -747,14 +748,17 @@ function stepBaseCaptures(state, dt, callbacks) {
         base.owner = facId;
         base.captureProgress = 0;
         base.capturingFaction = null;
-        const facName = state.factions[facId]?.name || facId;
-        pushLog(
-          state,
-          `【拠点制圧】${facName}（${capturingSquad.name}）が「${base.name}」を制圧！`,
-          facId === state.playerFactionId ? 'good' : 'danger'
-        );
+        const inVision = isPointInFieldVision(visionSnapshot, base.x, base.y);
+        if (inVision) {
+          const facName = state.factions[facId]?.name || facId;
+          pushLog(
+            state,
+            `【拠点制圧】${facName}（${capturingSquad.name}）が「${base.name}」を制圧！`,
+            facId === state.playerFactionId ? 'good' : 'danger'
+          );
+        }
         if (callbacks.onBaseCaptured) {
-          callbacks.onBaseCaptured(state, base, facId, prevOwner, capturingSquad);
+          callbacks.onBaseCaptured(state, base, facId, prevOwner, capturingSquad, inVision);
         }
       }
     } else if (base.captureProgress > 0) {
@@ -974,8 +978,10 @@ export function stepFieldSim(state, rawDt, callbacks = {}) {
     }
   }
 
-  // 3) Autonomous & player base captures
-  stepBaseCaptures(state, dt, callbacks);
+  // 3) Update field vision memory, then autonomous & player base captures
+  const visionSnapshot = updateFieldVisionMemory(state);
+  stepBaseCaptures(state, dt, callbacks, visionSnapshot);
+  updateFieldVisionMemory(state);
   checkLordOrderCompletion(state);
 
   // 4) End conditions check (Protagonist Death or Unification)

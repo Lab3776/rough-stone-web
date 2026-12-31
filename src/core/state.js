@@ -6,6 +6,7 @@
 import { TUNING } from '../config/tuning.js';
 import { FACTIONS, BASES, GENERALS_TEMPLATE, TROOP_TYPES, RANKS } from '../data/worldData.js';
 import { syncGeneralDerivedStats } from './stats.js';
+import { createInitialVisionState, updateFieldVisionMemory } from '../sim/visionSim.js';
 
 export function cloneData(obj) {
   return JSON.parse(JSON.stringify(obj));
@@ -65,19 +66,19 @@ export function createInitialState(mode = 'protagonist') {
     id: 'sq_azure_1',
     name: isKingMode ? '蒼鉄第一軍' : '蒼鉄・先遣隊（主人公所属）',
     factionId: 'azure',
-    isPlayerSquad: true,
+    isPlayerSquad: !isKingMode,
     x: 560,
     y: 840,
     generalIds: ['gen_protag', 'gen_claire', 'gen_garrick', 'gen_mira', 'gen_doran'],
     baseId: 'base_west_town',
   });
 
-  // Azure Royal Guard squad
+  // Azure Royal Guard squad (King Aldric's own squad — camera anchor in King mode)
   squads['sq_azure_2'] = createSquadObject({
     id: 'sq_azure_2',
-    name: '蒼鉄王城近衛軍',
+    name: isKingMode ? '蒼鉄王城近衛軍（王様）' : '蒼鉄王城近衛軍',
     factionId: 'azure',
-    isPlayerSquad: false,
+    isPlayerSquad: isKingMode,
     x: 410,
     y: 1120,
     generalIds: ['gen_aldric'],
@@ -144,8 +145,8 @@ export function createInitialState(mode = 'protagonist') {
     mode, // 'protagonist' | 'king'
     screen: 'field', // 'title' | 'field' | 'formation' | 'battle' | 'domestic' | 'ending'
     playerFactionId,
-    selectedSquadId: 'sq_azure_1',
-    activeBaseId: 'base_west_town',
+    selectedSquadId: isKingMode ? 'sq_azure_2' : 'sq_azure_1',
+    activeBaseId: isKingMode ? 'base_blue_cap' : 'base_west_town',
     day: 1,
     dayProgressSec: 0,
     timeScale: 1, // 0, 1, 2, 4
@@ -197,7 +198,11 @@ export function createInitialState(mode = 'protagonist') {
     ],
     uiHintsSeen: false,
     sfxMuted: false,
+    vision: createInitialVisionState(),
   };
+
+  // Seed initial vision memory ONLY for bases currently inside starting vision
+  updateFieldVisionMemory(state);
 
   return state;
 }

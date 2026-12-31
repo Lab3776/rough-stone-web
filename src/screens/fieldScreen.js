@@ -4,8 +4,15 @@
 // ============================================================================
 
 import { TUNING } from '../config/tuning.js';
-import { getProtagonistRankInfo, getFactionBaseCount, getSquadAliveCount } from '../core/state.js';
+import { getProtagonistRankInfo, getSquadAliveCount } from '../core/state.js';
 import { stepFieldSim, issueMoveOrder, findNearestBase, dist } from '../sim/fieldSim.js';
+import {
+  computeFieldVisionSnapshot,
+  getFieldCameraAnchorSquad,
+  getKnownFactionBaseSummary,
+  isSquadVisibleOnField,
+  updateFieldVisionMemory,
+} from '../sim/visionSim.js';
 import {
   getProtagonistSummary,
   respondToLordOrder,
@@ -36,7 +43,7 @@ export function mountFieldScreen(root, app) {
             <button type="button" class="btn btn-sm btn-ghost" data-speed="2" id="btn-speed-2">2x</button>
             <button type="button" class="btn btn-sm btn-ghost" data-speed="4" id="btn-speed-4">4x</button>
           </div>
-          <button type="button" class="btn btn-sm btn-secondary" id="btn-recenter">自軍へ</button>
+          ${state.mode === 'king' ? '<button type="button" class="btn btn-sm btn-secondary" id="btn-select-king">王様選択</button>' : ''}
           <button type="button" class="btn btn-sm btn-secondary" id="nav-formation">部隊編成</button>
           <button type="button" class="btn btn-sm btn-secondary" id="nav-domestic">内政</button>
           <button type="button" class="btn btn-sm btn-primary" id="nav-battle">模擬合戦</button>
@@ -58,9 +65,6 @@ export function mountFieldScreen(root, app) {
 
         <div class="field-hud-bottom">
           <div class="log-box" id="field-log-box"></div>
-          <div class="minimap-wrap" title="ミニマップ（タップ/クリックで視点移動）">
-            <canvas id="field-minimap" width="176" height="110"></canvas>
-          </div>
         </div>
       </div>
     </section>
@@ -69,8 +73,6 @@ export function mountFieldScreen(root, app) {
   const stage = root.querySelector('#field-stage');
   const canvas = root.querySelector('#field-canvas');
   const ctx = canvas.getContext('2d');
-  const miniCanvas = root.querySelector('#field-minimap');
-  const miniCtx = miniCanvas.getContext('2d');
 
   let viewW = 800;
   let viewH = 500;
@@ -83,18 +85,13 @@ export function mountFieldScreen(root, app) {
     canvas.width = Math.floor(viewW * dpr);
     canvas.height = Math.floor(viewH * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-    // Compact minimap on short mobile screens
-    const isSmall = viewW < 760 || viewH < 440;
-    miniCanvas.width = isSmall ? 132 : 176;
-    miniCanvas.height = isSmall ? 82 : 110;
   };
   resize();
   window.addEventListener('resize', resize);
 
-  // Center camera on selected squad initially
-  const initSq = state.squads[state.selectedSquadId] || Object.values(state.squads)[0];
-  if (initSq) renderer.centerOn(initSq.x, initSq.y, viewW, viewH);
+  // Lock camera immediately onto the player character (Protagonist or King)
+  updateFieldVisionMemory(state);
+  renderer.lockCameraToAnchor(state, viewW, viewH);
 
   // HUD refresh helper (diffs HTML before writing so buttons never detach mid-tap!)
   const setHtmlIfChanged = (el, html) => {
@@ -107,14 +104,11 @@ export function mountFieldScreen(root, app) {
   const updateHud = () => {
     const myFaction = state.factions[state.playerFactionId];
     const rank = getProtagonistRankInfo(state);
-    const totalBases = Object.keys(state.bases).length;
-    const azureB = getFactionBaseCount(state, 'azure');
-    const crimsonB = getFactionBaseCount(state, 'crimson');
-    const verdantB = getFactionBaseCount(state, 'verdant');
+    const knownBases = getKnownFactionBaseSummary(state);
 
     root.querySelector('#hud-day').innerHTML = `第 <strong>${state.day}</strong> 日`;
     root.querySelector('#hud-bases').innerHTML =
-      `<span style="color:#5bb4ff;">蒼${azureB}</span> / <span style="color:#ff6b7a;">紅${crimsonB}</span> / <span style="color:#65e89a;">翠${verdantB}</span> (全${totalBases})`;
+      `把握 <span style="color:#5bb4ff;">蒼${knownBases.azure}</span> / <span style="color:#ff6b7a;">紅${knownBases.crimson}</span> / <span style="color:#65e89a;">翠${knownBases.verdant}</span> / <span style="color:#9eb0cf;">不明${knownBases.unknown}</span>`;
     root.querySelector('#hud-rank').innerHTML = `${myFaction.short}・<strong>${rank.name}</strong>`;
     const dailySalary = getDailyPersonalSalary(state);
     root.querySelector('#hud-gold').innerHTML =
@@ -292,11 +286,18 @@ export function mountFieldScreen(root, app) {
   });
 
   // Top nav
-  root.querySelector('#btn-recenter').addEventListener('click', () => {
-    app.sfx.click();
-    const sq = state.squads[state.selectedSquadId];
-    if (sq) renderer.centerOn(sq.x, sq.y, viewW, viewH);
-  });
+  const selectKingBtn = root.querySelector('#btn-select-king');
+  if (selectKingBtn) {
+    selectKingBtn.addEventListener('click', () => {
+      app.sfx.click();
+      const anchor = getFieldCameraAnchorSquad(state);
+      if (anchor) {
+        state.selectedSquadId = anchor.id;
+        app.toast(`${anchor.name} を選択しました`);
+        updateHud();
+      }
+    });
+  }
   root.querySelector('#nav-formation').addEventListener('click', () => {
     app.sfx.click();
     app.navigate('formation');
@@ -353,12 +354,11 @@ export function mountFieldScreen(root, app) {
   };
   window.addEventListener('keydown', onKeyDown);
 
-  // Unified Pointer Input (Mouse & Touch) for Tap-to-Move + Drag-to-Pan
+  // Unified Pointer Input (Mouse & Touch) for Tap-to-Move.
+  // RS-0005: Camera stays permanently centered on player character (no free camera pan, no minimap).
   let activePointerId = null;
   let downX = 0;
   let downY = 0;
-  let lastX = 0;
-  let lastY = 0;
   let dragged = false;
 
   const handleCanvasTap = (clientX, clientY) => {
@@ -367,10 +367,15 @@ export function mountFieldScreen(root, app) {
     const sy = clientY - rect.top;
     const world = renderer.screenToWorld(sx, sy);
 
-    // In King mode, tapping another allied squad selects it
+    // In King mode, tapping a VISIBLE allied squad selects it (camera remains locked on King!)
     if (state.mode === 'king') {
+      const visSnap = computeFieldVisionSnapshot(state);
       for (const sq of Object.values(state.squads)) {
-        if (sq.factionId === state.playerFactionId && dist(world.x, world.y, sq.x, sq.y) <= 36) {
+        if (
+          sq.factionId === state.playerFactionId &&
+          isSquadVisibleOnField(state, visSnap, sq) &&
+          dist(world.x, world.y, sq.x, sq.y) <= 36
+        ) {
           if (sq.id !== state.selectedSquadId) {
             state.selectedSquadId = sq.id;
             app.sfx.click();
@@ -394,8 +399,8 @@ export function mountFieldScreen(root, app) {
   const onPointerDown = (e) => {
     if (activePointerId !== null) return;
     activePointerId = e.pointerId;
-    downX = lastX = e.clientX;
-    downY = lastY = e.clientY;
+    downX = e.clientX;
+    downY = e.clientY;
     dragged = false;
     try {
       canvas.setPointerCapture(e.pointerId);
@@ -406,16 +411,9 @@ export function mountFieldScreen(root, app) {
 
   const onPointerMove = (e) => {
     if (e.pointerId !== activePointerId) return;
-    const dx = e.clientX - lastX;
-    const dy = e.clientY - lastY;
-    if (Math.hypot(e.clientX - downX, e.clientY - downY) > 10) {
+    if (Math.hypot(e.clientX - downX, e.clientY - downY) > 12) {
       dragged = true;
     }
-    if (dragged) {
-      renderer.panBy(dx, dy, viewW, viewH);
-    }
-    lastX = e.clientX;
-    lastY = e.clientY;
   };
 
   const onPointerUp = (e) => {
@@ -431,27 +429,6 @@ export function mountFieldScreen(root, app) {
   canvas.addEventListener('pointerup', onPointerUp);
   canvas.addEventListener('pointercancel', () => { activePointerId = null; });
 
-  // Minimap click/tap -> jump camera to clicked world location!
-  const jumpCameraFromMinimap = (clientX, clientY) => {
-    const r = miniCanvas.getBoundingClientRect();
-    const nx = Math.max(0, Math.min(1, (clientX - r.left) / Math.max(1, r.width)));
-    const ny = Math.max(0, Math.min(1, (clientY - r.top) / Math.max(1, r.height)));
-    renderer.centerOn(nx * TUNING.field.mapWidth, ny * TUNING.field.mapHeight, viewW, viewH);
-    app.sfx.click();
-  };
-  let miniDown = false;
-  miniCanvas.addEventListener('pointerdown', (e) => {
-    e.stopPropagation();
-    miniDown = true;
-    jumpCameraFromMinimap(e.clientX, e.clientY);
-  });
-  miniCanvas.addEventListener('pointermove', (e) => {
-    if (!miniDown) return;
-    e.stopPropagation();
-    jumpCameraFromMinimap(e.clientX, e.clientY);
-  });
-  window.addEventListener('pointerup', () => { miniDown = false; });
-
   // Main Field Animation Loop
   let rafId = 0;
   let lastTs = performance.now();
@@ -462,7 +439,8 @@ export function mountFieldScreen(root, app) {
     lastTs = now;
 
     const events = stepFieldSim(state, dt, {
-      onBaseCaptured: (_st, base, facId) => {
+      onBaseCaptured: (_st, base, facId, _prevOwner, _capturingSquad, inVision) => {
+        if (!inVision) return;
         const col = state.factions[facId]?.color || '#f6c453';
         renderer.triggerCaptureBurst(base.x, base.y, col);
         if (facId === state.playerFactionId) {
@@ -472,7 +450,6 @@ export function mountFieldScreen(root, app) {
       },
     });
     renderer.render(ctx, viewW, viewH, state, dt);
-    renderer.renderMinimap(miniCtx, miniCanvas.width, miniCanvas.height, viewW, viewH, state);
     app.activeFieldRenderer = renderer;
 
     if (events.ending) {

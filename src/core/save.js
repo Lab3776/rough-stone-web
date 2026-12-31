@@ -6,6 +6,7 @@
 import { TUNING } from '../config/tuning.js';
 import { GENERALS_TEMPLATE } from '../data/worldData.js';
 import { syncGeneralDerivedStats } from './stats.js';
+import { ensureVisionState, updateFieldVisionMemory } from '../sim/visionSim.js';
 
 const TEMPLATE_BY_ID = Object.fromEntries(GENERALS_TEMPLATE.map((g) => [g.id, g]));
 
@@ -60,6 +61,9 @@ export function migrateSaveState(st, fromVersion) {
     if (!g.primaryRole) g.primaryRole = tmpl?.primaryRole || 'fighter';
     if (!g.secondaryRole) g.secondaryRole = tmpl?.secondaryRole || 'tank';
   }
+  // RS-0005: Ensure vision memory exists on migrated/older saves
+  ensureVisionState(st);
+  updateFieldVisionMemory(st);
   return { state: st, migrated };
 }
 

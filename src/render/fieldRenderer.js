@@ -1,11 +1,20 @@
 // ============================================================================
 // Rough Stone - Field Overworld Canvas Renderer
-// Renders terrain, roads, 11 bases, marching squads (using sprite-sheet.webp),
-// destination markers, capture rings, and camera pan.
+// RS-0005 Req 1: Player-centered scrolling camera (Vampire Survivors style),
+// AoE3-scale Fog of War, terrain & base locations faintly visible as map,
+// out-of-vision squads hidden, stale remembered base intel outside vision,
+// no minimap.
 // ============================================================================
 
 import { TUNING } from '../config/tuning.js';
 import { getSquadAliveCount } from '../core/state.js';
+import {
+  computeFieldVisionSnapshot,
+  ensureVisionState,
+  isPointInFieldVision,
+  isSquadVisibleOnField,
+  updateFieldVisionMemory,
+} from '../sim/visionSim.js';
 
 const TREES = [];
 // Deterministic scenic forest clusters
@@ -20,31 +29,57 @@ for (let i = 0; i < 95; i++) {
 export class FieldRenderer {
   constructor(atlas) {
     this.atlas = atlas;
-    this.camera = { x: 240, y: 520 };
+    this.camera = { x: 0, y: 0 };
     this.clickPing = null; // { x, y, t }
     this.captureBursts = []; // { x, y, color, t, maxT }
+    this.fogCanvas = null;
+    this.fogCtx = null;
+    this.lastRenderInfo = null;
   }
 
   triggerCaptureBurst(worldX, worldY, color) {
     this.captureBursts.push({ x: worldX, y: worldY, color, t: 1.1, maxT: 1.1 });
   }
 
+  /**
+   * Vampire Survivors-style unclamped centering: puts (worldX, worldY) at exact
+   * screen center (viewW/2, viewH/2) regardless of proximity to map edges.
+   */
   centerOn(worldX, worldY, viewW, viewH) {
-    this.camera.x = Math.max(0, Math.min(TUNING.field.mapWidth - viewW, worldX - viewW / 2));
-    this.camera.y = Math.max(0, Math.min(TUNING.field.mapHeight - viewH, worldY - viewH / 2));
+    this.camera.x = worldX - viewW / 2;
+    this.camera.y = worldY - viewH / 2;
   }
 
-  panBy(dx, dy, viewW, viewH) {
-    this.camera.x = Math.max(0, Math.min(Math.max(0, TUNING.field.mapWidth - viewW), this.camera.x - dx));
-    this.camera.y = Math.max(0, Math.min(Math.max(0, TUNING.field.mapHeight - viewH), this.camera.y - dy));
+  lockCameraToAnchor(state, viewW, viewH) {
+    const snapshot = computeFieldVisionSnapshot(state);
+    this.centerOn(snapshot.anchorX, snapshot.anchorY, viewW, viewH);
+    return snapshot;
   }
 
   screenToWorld(sx, sy) {
     return { x: sx + this.camera.x, y: sy + this.camera.y };
   }
 
+  worldToScreen(wx, wy) {
+    return { x: wx - this.camera.x, y: wy - this.camera.y };
+  }
+
   triggerPing(worldX, worldY) {
     this.clickPing = { x: worldX, y: worldY, t: 0.7 };
+  }
+
+  _ensureFogCanvas(w, h) {
+    if (!this.fogCanvas) {
+      this.fogCanvas = document.createElement('canvas');
+      this.fogCtx = this.fogCanvas.getContext('2d');
+    }
+    const fw = Math.max(64, Math.ceil(w));
+    const fh = Math.max(64, Math.ceil(h));
+    if (this.fogCanvas.width !== fw || this.fogCanvas.height !== fh) {
+      this.fogCanvas.width = fw;
+      this.fogCanvas.height = fh;
+    }
+    return this.fogCtx;
   }
 
   render(ctx, viewW, viewH, state, dt) {
@@ -53,18 +88,23 @@ export class FieldRenderer {
       if (this.clickPing.t <= 0) this.clickPing = null;
     }
 
+    // Ensure vision memory is fresh even when paused (e.g. initial frame or teleport)
+    const snapshot = updateFieldVisionMemory(state);
+    this.centerOn(snapshot.anchorX, snapshot.anchorY, viewW, viewH);
+
     ctx.save();
-    // Base meadow background
-    ctx.fillStyle = '#2d4732';
+    // Out-of-bounds deep sea / parchment void so camera stays centered even near map edges
+    ctx.fillStyle = TUNING.vision.fieldOutOfBoundsBg || '#0c131f';
     ctx.fillRect(0, 0, viewW, viewH);
 
+    ctx.save();
     ctx.translate(-this.camera.x, -this.camera.y);
 
     this._drawTerrain(ctx, state);
     this._drawRoads(ctx, state);
-    this._drawBases(ctx, state);
-    this._drawMarchLines(ctx, state);
-    this._drawSquads(ctx, state);
+    const renderedBaseStates = this._drawBases(ctx, state, snapshot);
+    this._drawMarchLines(ctx, state, snapshot);
+    const squadVisibility = this._drawSquads(ctx, state, snapshot);
 
     if (this.clickPing) {
       const p = this.clickPing;
@@ -86,6 +126,7 @@ export class FieldRenderer {
         this.captureBursts.splice(i, 1);
         continue;
       }
+      if (!isPointInFieldVision(snapshot, b.x, b.y)) continue;
       const prog = 1 - b.t / b.maxT;
       ctx.save();
       ctx.globalAlpha = 1 - prog;
@@ -98,11 +139,87 @@ export class FieldRenderer {
     }
 
     ctx.restore();
+
+    // Fog of War overlay in screen space (terrain & map base landmarks show faintly underneath)
+    this._drawFogOfWar(ctx, viewW, viewH, snapshot);
+
+    ctx.restore();
+
+    const anchorScreen = this.worldToScreen(snapshot.anchorX, snapshot.anchorY);
+    this.lastRenderInfo = {
+      viewW,
+      viewH,
+      camera: { x: Number(this.camera.x.toFixed(2)), y: Number(this.camera.y.toFixed(2)) },
+      anchorSquadId: snapshot.anchorSquadId,
+      anchorWorld: { x: Number(snapshot.anchorX.toFixed(2)), y: Number(snapshot.anchorY.toFixed(2)) },
+      anchorScreen: { x: Number(anchorScreen.x.toFixed(2)), y: Number(anchorScreen.y.toFixed(2)) },
+      visionSources: snapshot.sources.map((s) => ({ ...s })),
+      linkedAllyIds: [...snapshot.linkedAllyIds],
+      visibleSquadIds: squadVisibility.visibleSquadIds,
+      hiddenSquadIds: squadVisibility.hiddenSquadIds,
+      visibleEnemySquadIds: squadVisibility.visibleEnemySquadIds,
+      hiddenEnemySquadIds: squadVisibility.hiddenEnemySquadIds,
+      renderedBaseStates,
+    };
+  }
+
+  _drawFogOfWar(ctx, viewW, viewH, snapshot) {
+    const fCtx = this._ensureFogCanvas(viewW, viewH);
+    const darkness = TUNING.vision.fieldFogDarkness ?? 0.68;
+    const feather = TUNING.vision.fieldFogFeatherPx ?? 56;
+
+    fCtx.save();
+    fCtx.globalCompositeOperation = 'source-over';
+    fCtx.clearRect(0, 0, viewW, viewH);
+    fCtx.fillStyle = `rgba(9, 14, 24, ${darkness})`;
+    fCtx.fillRect(0, 0, viewW, viewH);
+
+    // Cut smooth vision circles for player & any linked vision sources
+    fCtx.globalCompositeOperation = 'destination-out';
+    for (const src of snapshot.sources) {
+      const sx = src.x - this.camera.x;
+      const sy = src.y - this.camera.y;
+      const rOuter = src.radius + 10;
+      const rInner = Math.max(12, src.radius - feather);
+      const grad = fCtx.createRadialGradient(sx, sy, rInner, sx, sy, rOuter);
+      grad.addColorStop(0, 'rgba(0, 0, 0, 1)');
+      grad.addColorStop(0.72, 'rgba(0, 0, 0, 0.78)');
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      fCtx.fillStyle = grad;
+      fCtx.beginPath();
+      fCtx.arc(sx, sy, rOuter, 0, Math.PI * 2);
+      fCtx.fill();
+    }
+    fCtx.restore();
+
+    ctx.drawImage(this.fogCanvas, 0, 0, viewW, viewH);
+
+    // Subtle crisp LOS boundary ring for spatial readability
+    ctx.save();
+    for (const src of snapshot.sources) {
+      const sx = src.x - this.camera.x;
+      const sy = src.y - this.camera.y;
+      ctx.strokeStyle =
+        src.kind === 'player'
+          ? 'rgba(166, 214, 255, 0.24)'
+          : 'rgba(110, 232, 185, 0.22)';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([7, 7]);
+      ctx.beginPath();
+      ctx.arc(sx, sy, src.radius, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.restore();
   }
 
   _drawTerrain(ctx, state) {
     const W = TUNING.field.mapWidth;
     const H = TUNING.field.mapHeight;
+
+    // Base meadow inside map bounds
+    ctx.fillStyle = '#2d4732';
+    ctx.fillRect(0, 0, W, H);
 
     // Subtle elevation patches
     ctx.fillStyle = '#335238';
@@ -215,24 +332,50 @@ export class FieldRenderer {
     ctx.restore();
   }
 
-  _drawBases(ctx, state) {
+  _drawBases(ctx, state, snapshot) {
+    const vision = ensureVisionState(state);
     const orderTargetId = state.protagonist.activeOrder && !state.protagonist.activeOrder.completed
       ? state.protagonist.activeOrder.targetBaseId
       : null;
+    const renderedBaseStates = {};
 
     for (const b of Object.values(state.bases)) {
-      const faction = b.owner ? state.factions[b.owner] : null;
-      const color = faction ? faction.color : TUNING.visuals.neutralColor;
+      const inVision = isPointInFieldVision(snapshot, b.x, b.y);
+      const intel = vision.knownBases[b.id] || null;
       const r = b.kind === 'castle' ? 34 : b.kind === 'fort' ? 27 : 23;
 
-      ctx.save();
-      // Territory glow
-      ctx.fillStyle = faction ? faction.bgTint : 'rgba(154, 164, 184, 0.14)';
-      ctx.beginPath();
-      ctx.arc(b.x, b.y, r + 24, 0, Math.PI * 2);
-      ctx.fill();
+      // Strictly use live owner only when inside vision; otherwise stale remembered owner or unknown!
+      const displayOwner = inVision ? b.owner : intel ? intel.owner : 'unknown';
+      const isUnknown = displayOwner === 'unknown';
+      const faction = !isUnknown && displayOwner ? state.factions[displayOwner] : null;
+      const color = isUnknown
+        ? '#778399'
+        : faction
+        ? faction.color
+        : TUNING.visuals.neutralColor;
 
-      // Lord order pulse ring
+      renderedBaseStates[b.id] = {
+        inVision,
+        displayOwner,
+        actualOwner: b.owner,
+        isStale: !inVision && Boolean(intel),
+        lastSeenDay: intel?.lastSeenDay ?? null,
+      };
+
+      ctx.save();
+      if (!inVision) {
+        ctx.globalAlpha = isUnknown ? 0.68 : 0.82;
+      }
+
+      // Territory glow (only when known)
+      if (!isUnknown) {
+        ctx.fillStyle = faction ? faction.bgTint : 'rgba(154, 164, 184, 0.14)';
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, r + 24, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Lord order pulse ring (location on map is known)
       if (orderTargetId === b.id) {
         const pulse = 1 + 0.12 * Math.sin(performance.now() * 0.006);
         ctx.strokeStyle = '#f6c453';
@@ -244,8 +387,8 @@ export class FieldRenderer {
         ctx.setLineDash([]);
       }
 
-      // Capture progress arc
-      if (b.captureProgress > 0 && b.capturingFaction) {
+      // Capture progress arc: ONLY shown when inside live vision!
+      if (inVision && b.captureProgress > 0 && b.capturingFaction) {
         const capCol = state.factions[b.capturingFaction]?.color || '#f6c453';
         ctx.strokeStyle = capCol;
         ctx.lineWidth = 5;
@@ -255,13 +398,15 @@ export class FieldRenderer {
       }
 
       // Base structure icon (Castle / Fort / Town)
-      ctx.fillStyle = '#182233';
+      ctx.fillStyle = isUnknown ? '#171f2e' : '#182233';
       ctx.strokeStyle = color;
-      ctx.lineWidth = 3.5;
+      ctx.lineWidth = inVision ? 3.5 : 2.5;
+      if (!inVision) ctx.setLineDash([5, 4]);
       ctx.beginPath();
       ctx.arc(b.x, b.y, r, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+      ctx.setLineDash([]);
 
       // Inner architectural silhouette
       ctx.fillStyle = color;
@@ -284,26 +429,43 @@ export class FieldRenderer {
         ctx.fillRect(b.x - 9, b.y - 2, 18, 11);
       }
 
+      // Unknown marker overlay on unvisited bases
+      if (isUnknown) {
+        ctx.font = 'bold 14px "Segoe UI", sans-serif';
+        ctx.fillStyle = '#d3ddf0';
+        ctx.textAlign = 'center';
+        ctx.fillText('?', b.x, b.y + 5);
+      }
+
       // Label plate
       ctx.font = 'bold 12px "Segoe UI", sans-serif';
-      const label = b.name;
+      const subTag = inVision
+        ? ''
+        : isUnknown
+        ? ' (?)'
+        : ` (第${intel.lastSeenDay}日確認)`;
+      const label = `${b.name}${subTag}`;
       const tw = ctx.measureText(label).width;
       ctx.fillStyle = 'rgba(13, 19, 31, 0.84)';
       ctx.fillRect(b.x - tw / 2 - 7, b.y + r + 5, tw + 14, 20);
       ctx.strokeStyle = color;
       ctx.lineWidth = 1;
       ctx.strokeRect(b.x - tw / 2 - 7, b.y + r + 5, tw + 14, 20);
-      ctx.fillStyle = '#f3f7ff';
+      ctx.fillStyle = inVision ? '#f3f7ff' : '#c6d2e8';
       ctx.textAlign = 'center';
       ctx.fillText(label, b.x, b.y + r + 19);
       ctx.restore();
     }
+
+    return renderedBaseStates;
   }
 
-  _drawMarchLines(ctx, state) {
+  _drawMarchLines(ctx, state, snapshot) {
     for (const sq of Object.values(state.squads)) {
       const alive = getSquadAliveCount(state, sq);
       if (alive.generals <= 0 || sq.targetX === null || sq.targetY === null) continue;
+      if (!isSquadVisibleOnField(state, snapshot, sq)) continue;
+
       const isSelected = sq.id === state.selectedSquadId;
       const isAlly = sq.factionId === state.playerFactionId;
       ctx.save();
@@ -330,18 +492,33 @@ export class FieldRenderer {
     }
   }
 
-  _drawSquads(ctx, state) {
+  _drawSquads(ctx, state, snapshot) {
     const now = performance.now();
     const list = Object.values(state.squads)
       .filter((sq) => getSquadAliveCount(state, sq).generals > 0)
       .sort((a, b) => a.y - b.y);
 
+    const visibleSquadIds = [];
+    const hiddenSquadIds = [];
+    const visibleEnemySquadIds = [];
+    const hiddenEnemySquadIds = [];
+
     for (const sq of list) {
+      const isAlly = sq.factionId === state.playerFactionId;
+      const visible = isSquadVisibleOnField(state, snapshot, sq);
+      if (!visible) {
+        hiddenSquadIds.push(sq.id);
+        if (!isAlly) hiddenEnemySquadIds.push(sq.id);
+        continue;
+      }
+      visibleSquadIds.push(sq.id);
+      if (!isAlly) visibleEnemySquadIds.push(sq.id);
+
       const alive = getSquadAliveCount(state, sq);
       const leaderId = sq.generalIds.find((gid) => state.generals[gid]?.status === 'alive') || sq.generalIds[0];
       const leader = state.generals[leaderId];
-      const isAlly = sq.factionId === state.playerFactionId;
       const isSelected = sq.id === state.selectedSquadId;
+      const isAnchor = sq.id === snapshot.anchorSquadId;
       const outline = isAlly ? TUNING.visuals.allyOutlineColor : TUNING.visuals.enemyOutlineColor;
       const isMoving = Math.abs(sq.vx) > 1 || Math.abs(sq.vy) > 1;
       const bob = isMoving ? Math.abs(Math.sin(now * 0.012)) * 5 : 0;
@@ -353,8 +530,8 @@ export class FieldRenderer {
       ctx.ellipse(sq.x, sq.y + 4, 22, 10, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      if (isSelected) {
-        ctx.strokeStyle = '#f6c453';
+      if (isSelected || isAnchor) {
+        ctx.strokeStyle = isSelected ? '#f6c453' : '#74d1ff';
         ctx.lineWidth = 3;
         ctx.beginPath();
         ctx.ellipse(sq.x, sq.y + 4, 29, 14, 0, 0, Math.PI * 2);
@@ -379,7 +556,7 @@ export class FieldRenderer {
       const faction = state.factions[sq.factionId];
       const stBase = sq.stationedBaseId ? state.bases[sq.stationedBaseId] : null;
       const isDefendingBase = Boolean(stBase && stBase.owner === sq.factionId && sq.targetX === null && sq.targetY === null);
-      const tag = `${sq.isPlayerSquad ? '★' : ''}${isDefendingBase ? '🛡' : ''}${alive.total}人`;
+      const tag = `${isAnchor ? '★' : ''}${isDefendingBase ? '🛡' : ''}${alive.total}人`;
       ctx.font = 'bold 11px "Segoe UI", sans-serif';
       const w = Math.max(46, ctx.measureText(tag).width + 12);
       ctx.fillStyle = 'rgba(13, 19, 31, 0.88)';
@@ -391,7 +568,7 @@ export class FieldRenderer {
       ctx.textAlign = 'center';
       ctx.fillText(tag, sq.x, sq.y - 53);
 
-      // Skirmish swords indicator if AI vs AI fighting
+      // Skirmish swords indicator if AI vs AI fighting inside vision
       if (sq.inSkirmishWith) {
         ctx.fillStyle = '#f6c453';
         ctx.font = 'bold 13px sans-serif';
@@ -400,70 +577,12 @@ export class FieldRenderer {
 
       ctx.restore();
     }
-  }
 
-  renderMinimap(miniCtx, mw, mh, viewW, viewH, state) {
-    const W = TUNING.field.mapWidth;
-    const H = TUNING.field.mapHeight;
-    const sx = mw / W;
-    const sy = mh / H;
-
-    miniCtx.save();
-    miniCtx.fillStyle = '#182b1e';
-    miniCtx.fillRect(0, 0, mw, mh);
-
-    // Western sea strip
-    miniCtx.fillStyle = '#1c3e5e';
-    miniCtx.fillRect(0, 0, Math.round(140 * sx), mh);
-
-    // Roads
-    miniCtx.strokeStyle = 'rgba(204, 185, 140, 0.35)';
-    miniCtx.lineWidth = 1;
-    for (const b of Object.values(state.bases)) {
-      for (const nid of b.neighbors) {
-        if (nid < b.id) continue;
-        const nb = state.bases[nid];
-        if (!nb) continue;
-        miniCtx.beginPath();
-        miniCtx.moveTo(b.x * sx, b.y * sy);
-        miniCtx.lineTo(nb.x * sx, nb.y * sy);
-        miniCtx.stroke();
-      }
-    }
-
-    // Bases
-    for (const b of Object.values(state.bases)) {
-      const fac = b.owner ? state.factions[b.owner] : null;
-      miniCtx.fillStyle = fac ? fac.color : TUNING.visuals.neutralColor;
-      miniCtx.beginPath();
-      miniCtx.arc(b.x * sx, b.y * sy, b.kind === 'castle' ? 4.5 : 3.4, 0, Math.PI * 2);
-      miniCtx.fill();
-    }
-
-    // Squads
-    for (const sq of Object.values(state.squads)) {
-      if (getSquadAliveCount(state, sq).generals <= 0) continue;
-      const isPlayer = sq.id === state.selectedSquadId;
-      miniCtx.fillStyle = isPlayer
-        ? '#f6c453'
-        : sq.factionId === state.playerFactionId
-        ? '#67c2ff'
-        : '#ff5263';
-      miniCtx.beginPath();
-      miniCtx.arc(sq.x * sx, sq.y * sy, isPlayer ? 3.8 : 2.6, 0, Math.PI * 2);
-      miniCtx.fill();
-    }
-
-    // Viewport rectangle
-    miniCtx.strokeStyle = 'rgba(255, 255, 255, 0.82)';
-    miniCtx.lineWidth = 1.5;
-    miniCtx.strokeRect(
-      this.camera.x * sx,
-      this.camera.y * sy,
-      Math.min(mw, viewW * sx),
-      Math.min(mh, viewH * sy)
-    );
-
-    miniCtx.restore();
+    return {
+      visibleSquadIds,
+      hiddenSquadIds,
+      visibleEnemySquadIds,
+      hiddenEnemySquadIds,
+    };
   }
 }

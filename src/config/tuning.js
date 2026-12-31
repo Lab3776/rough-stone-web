@@ -265,6 +265,17 @@ export const TUNING = {
   },
 
   // --------------------------------------------------------------------------
+  // Vision & Fog of War (RS-0005: Field Vision, Ally Share, Reports, Battle)
+  // --------------------------------------------------------------------------
+  vision: {
+    // Req 1: Field vision (AoE3-inspired local LOS around player character)
+    fieldPlayerRadius: 320,         // px (~50% of 1280px screen width; ~4.8s warning at 66px/s)
+    fieldFogFeatherPx: 56,          // soft radial fog edge transition
+    fieldFogDarkness: 0.68,         // shroud opacity over unexplored/out-of-vision map (terrain & base spots faintly visible)
+    fieldOutOfBoundsBg: '#0c131f',  // void/sea margin beyond 2400x1500 map so player stays centered near edges
+  },
+
+  // --------------------------------------------------------------------------
   // Visuals & Outlines
   // --------------------------------------------------------------------------
   visuals: {
