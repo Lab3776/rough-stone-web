@@ -56,6 +56,10 @@ export const TUNING = {
     pushPxPerUnit: 4.0,             // px displaced per surviving unit (25v24 -> 96px & 100px, ~236px apart)
     pushMinSeparationMargin: 8,     // safety buffer above contactRadius (42+8=50px) if both survive and still overlap
     retreatPullbackDist: 140,       // explicit pullback distance when a squad retreats / leaves a base
+    retreatHoldoutSec: 6.0,         // RS-0007: game-seconds a retreated AI squad avoids re-entering abandoned base (> 4.17s capture)
+    aiLastBaseDefendRange: 260,     // RS-0007: hold position on faction's last base when enemy approaches within this range
+    aiSkirmishGeneralChipFactor: 0.45, // RS-0007: HP damage factor on screened generals during AI skirmish
+    aiSkirmishExposedGeneralDmgBase: 0.36, // RS-0007: min HP ratio damage on exposed (0-soldier) generals per AI skirmish
     // RS-0004 Req 3: Base defense pushback & defender retreat decision (personality + intelligence)
     baseDefenseFixed: 60,           // slightly above max 55: ((60 + defAlive) - atkAlive) * pushPxPerUnit (1 vs 55 -> 6*4 = 24px)
     defenseRetreat: {

@@ -1855,7 +1855,13 @@ export function stepBattleSim(battle, rawDt) {
   }
 
   if (allyOnField === 0 || enemyOnField === 0 || battle.timeRemaining <= 0) {
-    finalizeBattleOutcome(battle, allyAliveTotal, enemyAliveTotal);
+    // RS-0007: Preserve enemy base-defense retreat decision even if battle timer expires mid-evacuation
+    const forcedReason = battle.enemyRetreating
+      ? enemyAliveTotal > 0
+        ? 'enemy_retreat'
+        : 'annihilation'
+      : null;
+    finalizeBattleOutcome(battle, allyAliveTotal, enemyAliveTotal, forcedReason);
   }
 }
 

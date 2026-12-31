@@ -8,6 +8,7 @@
 
 import { TUNING } from '../config/tuning.js';
 import { getSquadAliveCount } from '../core/state.js';
+import { getSquadDefendingBase } from '../sim/fieldSim.js';
 import {
   computeFieldVisionSnapshot,
   ensureVisionState,
@@ -662,10 +663,9 @@ export class FieldRenderer {
         false
       );
 
-      // Troop count + faction pill (with 🛡 badge when holding own base with no move target)
+      // Troop count + faction pill (with 🛡 badge synced to getSquadDefendingBase)
       const faction = state.factions[sq.factionId];
-      const stBase = sq.stationedBaseId ? state.bases[sq.stationedBaseId] : null;
-      const isDefendingBase = Boolean(stBase && stBase.owner === sq.factionId && sq.targetX === null && sq.targetY === null);
+      const isDefendingBase = Boolean(getSquadDefendingBase(state, sq));
       const isLinkedAlly = isAlly && !isAnchor && snapshot.linkedAllyIds.includes(sq.id);
       const tag = `${isAnchor ? '★' : isLinkedAlly ? '◎' : ''}${isDefendingBase ? '🛡' : ''}${alive.total}人`;
       ctx.font = 'bold 11px "Segoe UI", sans-serif';

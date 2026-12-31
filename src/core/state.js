@@ -229,6 +229,8 @@ export function createSquadObject({ id, name, factionId, isPlayerSquad, x, y, ge
     aiTimerSec: 0.4,
     inSkirmishWith: null,
     skirmishTimerSec: 0,
+    retreatCooldownSec: 0,
+    retreatedFromBaseId: null,
   };
 }
 

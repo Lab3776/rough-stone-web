@@ -7,7 +7,7 @@
 import { TUNING } from '../config/tuning.js';
 import { pushLog, getSquadAliveCount } from '../core/state.js';
 import { applyGeneralLevelUp, syncGeneralDerivedStats, formatGainsText } from '../core/stats.js';
-import { applyFieldPush, captureSquadPushIntent, findFactionRegroupBase } from './fieldSim.js';
+import { applyFieldPush, captureSquadPushIntent, cancelAiSkirmish, regroupWipedSquad } from './fieldSim.js';
 
 export function grantGeneralXp(state, general, xpAmount) {
   if (!general || general.status === 'dead') return [];
@@ -219,6 +219,8 @@ export function applyBattleResultToState(state, battle) {
   }
 
   // 2) RS-0004 Req 2 & 3: Billiard push & Base defense push resolution
+  if (allySquad) cancelAiSkirmish(state, allySquad);
+  if (enemySquad) cancelAiSkirmish(state, enemySquad);
   if (allySquad && enemySquad) {
     const isAllyRetreat =
       outcome.reason === 'retreat' ||
@@ -289,24 +291,12 @@ export function applyBattleResultToState(state, battle) {
     );
   }
 
-  // If a squad has zero alive generals left (all injured/captured), regroup at friendly capital (or owned base)
+  // RS-0007: If a squad has zero alive generals left (all injured/captured), regroup safely
+  // without teleporting an AI squad back onto a besieged / capturing base.
   for (const sq of [allySquad, enemySquad]) {
     if (!sq) continue;
     if (getSquadAliveCount(state, sq).generals === 0) {
-      sq.targetX = null;
-      sq.targetY = null;
-      sq.targetBaseId = null;
-      sq.targetSquadId = null;
-      sq.vx = 0;
-      sq.vy = 0;
-      const cap = findFactionRegroupBase(state, sq.factionId);
-      if (cap) {
-        sq.x = cap.x;
-        sq.y = cap.y;
-        sq.stationedBaseId = cap.id;
-      } else {
-        sq.stationedBaseId = null;
-      }
+      regroupWipedSquad(state, sq);
     }
   }
 

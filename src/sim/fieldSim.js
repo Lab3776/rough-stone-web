@@ -47,15 +47,120 @@ export function findNearestBase(state, x, y, maxRadius = TUNING.field.baseIntera
 }
 
 /**
- * Finds a safe regroup base currently owned by `factionId` (prefers capitalBaseId).
- * Returns null if the faction currently owns zero bases.
+ * RS-0007: Returns true when `base` is actively being captured or occupied inside
+ * its capture radius by any living hostile squad.
  */
-export function findFactionRegroupBase(state, factionId) {
+export function isBaseUnderSiege(state, base) {
+  if (!state || !base) return false;
+  if (base.captureProgress > 0 && base.capturingFaction && base.capturingFaction !== base.owner) {
+    return true;
+  }
+  const siegeRadius = TUNING.field.baseInteractRadius + 8;
+  for (const sq of Object.values(state.squads || {})) {
+    if (!sq || sq.factionId === base.owner) continue;
+    if (getSquadAliveCount(state, sq).generals <= 0) continue;
+    if (dist(sq.x, sq.y, base.x, base.y) <= siegeRadius) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * RS-0007: Cleanly cancels an ongoing AI-vs-AI skirmish on both sides.
+ */
+export function cancelAiSkirmish(state, squad) {
+  if (!squad) return;
+  const oppId = squad.inSkirmishWith;
+  squad.inSkirmishWith = null;
+  squad.skirmishTimerSec = 0;
+  squad.skirmishIntent = null;
+  squad.skirmishInitialAlive = null;
+  if (oppId && state?.squads?.[oppId]) {
+    const opp = state.squads[oppId];
+    if (opp.inSkirmishWith === squad.id) {
+      opp.inSkirmishWith = null;
+      opp.skirmishTimerSec = 0;
+      opp.skirmishIntent = null;
+      opp.skirmishInitialAlive = null;
+    }
+  }
+}
+
+/**
+ * Finds a safe regroup base currently owned by `factionId` (prefers capitalBaseId
+ * and unbesieged bases). When `avoidUnderSiege` is true and every owned base is
+ * under siege (e.g., last base being captured), returns null.
+ */
+export function findFactionRegroupBase(state, factionId, options = {}) {
   if (!state?.bases || !factionId) return null;
+  const { excludeBaseId = null, avoidUnderSiege = false } = options;
   const capId = state.factions?.[factionId]?.capitalBaseId;
-  const capBase = capId ? state.bases[capId] : null;
-  if (capBase && capBase.owner === factionId) return capBase;
-  return Object.values(state.bases).find((b) => b.owner === factionId) || null;
+  const owned = Object.values(state.bases).filter(
+    (b) => b.owner === factionId && b.id !== excludeBaseId
+  );
+  if (!owned.length) return null;
+
+  // Prefer unbesieged capital, then any unbesieged owned base
+  const safeCap = owned.find((b) => b.id === capId && !isBaseUnderSiege(state, b));
+  if (safeCap) return safeCap;
+  const safeOther = owned.find((b) => !isBaseUnderSiege(state, b));
+  if (safeOther) return safeOther;
+
+  if (avoidUnderSiege) return null;
+
+  const capBase = owned.find((b) => b.id === capId);
+  return capBase || owned[0] || null;
+}
+
+/**
+ * RS-0007: Relocates a wiped-out squad (0 alive generals) to a safe friendly base.
+ * Never teleports an AI squad onto a base currently under siege/capture; instead
+ * clears it outside the capture radius and defers recovery until a safe base exists.
+ */
+export function regroupWipedSquad(state, sq) {
+  if (!state || !sq) return;
+  cancelAiSkirmish(state, sq);
+  sq.targetX = null;
+  sq.targetY = null;
+  sq.targetBaseId = null;
+  sq.targetSquadId = null;
+  sq.vx = 0;
+  sq.vy = 0;
+
+  const safeBase = findFactionRegroupBase(state, sq.factionId, { avoidUnderSiege: true });
+  if (safeBase) {
+    sq.x = safeBase.x;
+    sq.y = safeBase.y;
+    sq.stationedBaseId = safeBase.id;
+    return;
+  }
+
+  // Player squad still falls back to any owned base so protagonist is never stranded
+  if (sq.isPlayerSquad) {
+    const anyOwn = findFactionRegroupBase(state, sq.factionId, { avoidUnderSiege: false });
+    if (anyOwn) {
+      sq.x = anyOwn.x;
+      sq.y = anyOwn.y;
+      sq.stationedBaseId = anyOwn.id;
+      return;
+    }
+  }
+
+  // AI squad with only besieged/zero bases: vacate any besieged base capture zone
+  sq.stationedBaseId = null;
+  const nearBase = findNearestBase(state, sq.x, sq.y, TUNING.field.baseInteractRadius + 24);
+  if (nearBase && isBaseUnderSiege(state, nearBase)) {
+    const fCfg = TUNING.field;
+    const pullDist = Math.max(fCfg.retreatPullbackDist, fCfg.baseInteractRadius + 84);
+    const dx = sq.x - nearBase.x;
+    const dy = sq.y - nearBase.y;
+    const d = Math.hypot(dx, dy);
+    const nx = d >= 1 ? dx / d : nearBase.x > fCfg.mapWidth * 0.5 ? -1 : 1;
+    const ny = d >= 1 ? dy / d : nearBase.y > fCfg.mapHeight * 0.5 ? -1 : 1;
+    sq.x = clamp(nearBase.x + nx * pullDist, 48, fCfg.mapWidth - 48);
+    sq.y = clamp(nearBase.y + ny * pullDist, 48, fCfg.mapHeight - 48);
+  }
 }
 
 export function isNearRoad(state, x, y) {
@@ -86,7 +191,14 @@ export function getSquadDefendingBase(state, squad) {
     squad.targetX !== null &&
     squad.targetY !== null &&
     dist(squad.x, squad.y, squad.targetX, squad.targetY) > 6;
-  if (hasMoveTarget) return null;
+  if (hasMoveTarget) {
+    // RS-0007: A squad inside its own base moving toward a point inside that same base
+    // (e.g. returning/rallying onto the base) is still defending that base!
+    const returningToSameBase =
+      squad.targetBaseId === nearBase.id ||
+      dist(squad.targetX, squad.targetY, nearBase.x, nearBase.y) <= TUNING.field.baseInteractRadius;
+    if (!returningToSameBase) return null;
+  }
   return nearBase;
 }
 
@@ -331,11 +443,44 @@ export function applyFieldPush(state, sqA, sqB, options = {}) {
     let defMovedOut = false;
 
     if (defRetreat && defAlive > 0) {
-      // Defender chose to retreat: evacuates base; attacker is NOT pushed and can capture!
+      // Defender chose to retreat: evacuates base strictly outside capture radius;
+      // attacker is NOT pushed and can capture!
       const rv = computeBaseRetreatVector(state, defSq, atkSq, defIntent.defendingBaseId, atkDirX, atkDirY);
-      const pullDist = Math.max(fCfg.retreatPullbackDist, fCfg.baseInteractRadius + 64);
-      defSq.x = clamp(defSq.x + rv.nx * pullDist, 48, fCfg.mapWidth - 48);
-      defSq.y = clamp(defSq.y + rv.ny * pullDist, 48, fCfg.mapHeight - 48);
+      const pullDist = Math.max(fCfg.retreatPullbackDist, fCfg.baseInteractRadius + 84);
+      const defBase = defIntent.defendingBaseId ? state?.bases?.[defIntent.defendingBaseId] : null;
+      const minClearDist = fCfg.baseInteractRadius + 56;
+      let candX = clamp(defSq.x + rv.nx * pullDist, 48, fCfg.mapWidth - 48);
+      let candY = clamp(defSq.y + rv.ny * pullDist, 48, fCfg.mapHeight - 48);
+      // Map-edge safety: ensure retreated defender never gets clamped back inside capture zone
+      if (defBase && dist(candX, candY, defBase.x, defBase.y) < minClearDist) {
+        const altDirs = [
+          { nx: -rv.ny, ny: rv.nx },
+          { nx: rv.ny, ny: -rv.nx },
+          { nx: -rv.nx, ny: -rv.ny },
+          { nx: fCfg.mapWidth * 0.5 - defBase.x, ny: fCfg.mapHeight * 0.5 - defBase.y },
+        ];
+        let bestX = candX;
+        let bestY = candY;
+        let bestD = dist(candX, candY, defBase.x, defBase.y);
+        for (const ad of altDirs) {
+          const al = Math.hypot(ad.nx, ad.ny);
+          if (al < 1e-4) continue;
+          const ax = clamp(defBase.x + (ad.nx / al) * pullDist, 48, fCfg.mapWidth - 48);
+          const ay = clamp(defBase.y + (ad.ny / al) * pullDist, 48, fCfg.mapHeight - 48);
+          const dBase = dist(ax, ay, defBase.x, defBase.y);
+          if (dBase > bestD) {
+            bestD = dBase;
+            bestX = ax;
+            bestY = ay;
+          }
+        }
+        candX = bestX;
+        candY = bestY;
+      }
+      defSq.x = candX;
+      defSq.y = candY;
+      defSq.retreatCooldownSec = fCfg.retreatHoldoutSec ?? 6.0;
+      defSq.retreatedFromBaseId = defIntent.defendingBaseId || null;
       defMovedOut = true;
     } else if (defAlive > 0) {
       // Defender holds the base: NEVER pushed (0px)!
@@ -453,6 +598,9 @@ export function applyFieldPush(state, sqA, sqB, options = {}) {
     const ry = Math.hypot(intentObjB.dirX, intentObjB.dirY) > 0.05 ? dirBy : -axisY;
     dispAx = rx * pullDist;
     dispAy = ry * pullDist;
+    if (!sqA.isPlayerSquad) {
+      sqA.retreatCooldownSec = Math.max(sqA.retreatCooldownSec || 0, fCfg.retreatHoldoutSec ?? 6.0);
+    }
   }
   if (retreatB && cB > 0) {
     const pullDist = Math.max(pushUnitsOnB * pxPerUnit, fCfg.retreatPullbackDist);
@@ -460,6 +608,9 @@ export function applyFieldPush(state, sqA, sqB, options = {}) {
     const ry = Math.hypot(intentObjA.dirX, intentObjA.dirY) > 0.05 ? dirAy : axisY;
     dispBx = rx * pullDist;
     dispBy = ry * pullDist;
+    if (!sqB.isPlayerSquad) {
+      sqB.retreatCooldownSec = Math.max(sqB.retreatCooldownSec || 0, fCfg.retreatHoldoutSec ?? 6.0);
+    }
   }
 
   sqA.x = clamp(prevAx + dispAx, 48, fCfg.mapWidth - 48);
@@ -574,6 +725,31 @@ function updateAiDecision(state, squad) {
   const alive = getSquadAliveCount(state, squad);
   if (alive.generals <= 0) return;
 
+  // RS-0007: After retreating from a base, stay clear while regrouping so the
+  // evacuated base can actually be captured instead of immediate 0.65s U-turns.
+  if ((squad.retreatCooldownSec || 0) > 0) {
+    const altBase = findFactionRegroupBase(state, squad.factionId, {
+      excludeBaseId: squad.retreatedFromBaseId || null,
+      avoidUnderSiege: true,
+    });
+    if (altBase) {
+      if (dist(squad.x, squad.y, altBase.x, altBase.y) <= 10) {
+        squad.targetX = null;
+        squad.targetY = null;
+        squad.targetBaseId = null;
+        squad.targetSquadId = null;
+      } else {
+        issueMoveOrder(state, squad.id, altBase.x, altBase.y, altBase.id);
+      }
+    } else {
+      squad.targetX = null;
+      squad.targetY = null;
+      squad.targetBaseId = null;
+      squad.targetSquadId = null;
+    }
+    return;
+  }
+
   // Check if squad needs recovery at an allied base
   let maxSoldiers = 0;
   for (const gid of squad.generalIds) {
@@ -584,12 +760,37 @@ function updateAiDecision(state, squad) {
   }
   const ratio = maxSoldiers > 0 ? alive.soldiers / maxSoldiers : 1;
 
-  // If squad took heavy losses, regroup toward nearest allied base
+  // RS-0007: If standing on faction's LAST owned base while an enemy approaches,
+  // hold the base as a proper base defender instead of stepping outside!
+  const nearOwnBase = findNearestBase(state, squad.x, squad.y, TUNING.field.baseInteractRadius);
+  if (nearOwnBase && nearOwnBase.owner === squad.factionId) {
+    const ownedCount = getFactionBaseCount(state, squad.factionId);
+    const defendRange = TUNING.field.aiLastBaseDefendRange ?? 260;
+    let enemyApproaching = false;
+    for (const other of Object.values(state.squads)) {
+      if (other.factionId === squad.factionId) continue;
+      if (getSquadAliveCount(state, other).generals <= 0) continue;
+      if (dist(other.x, other.y, nearOwnBase.x, nearOwnBase.y) <= defendRange) {
+        enemyApproaching = true;
+        break;
+      }
+    }
+    if ((ownedCount <= 1 && enemyApproaching) || (ratio < 0.55 && !isBaseUnderSiege(state, nearOwnBase))) {
+      squad.targetX = null;
+      squad.targetY = null;
+      squad.targetBaseId = null;
+      squad.targetSquadId = null;
+      return;
+    }
+  }
+
+  // If squad took heavy losses, regroup toward nearest unbesieged allied base
   if (ratio < 0.35) {
     let bestAllied = null;
     let bestD = Infinity;
     for (const b of Object.values(state.bases)) {
       if (b.owner !== squad.factionId) continue;
+      if (isBaseUnderSiege(state, b)) continue;
       const d = dist(squad.x, squad.y, b.x, b.y);
       if (d < bestD) {
         bestD = d;
@@ -655,12 +856,29 @@ function resolveAiSkirmish(state, sqA, sqB) {
   const damageToB = clamp(0.14 + Math.max(0, pushRatioA) * 0.38, 0.1, 0.55);
 
   const applyLoss = (sq, lossRate) => {
+    const chipFactor = TUNING.field.aiSkirmishGeneralChipFactor ?? 0.45;
+    const exposedBase = TUNING.field.aiSkirmishExposedGeneralDmgBase ?? 0.36;
     for (const gid of sq.generalIds) {
       const g = state.generals[gid];
       if (!g || g.status !== 'alive') continue;
-      const lost = Math.min(g.soldiers, Math.max(1, Math.round(g.soldiers * lossRate)));
-      g.soldiers = Math.max(0, g.soldiers - lost);
+      const hadSoldiers = g.soldiers > 0;
+      if (hadSoldiers) {
+        const lost = Math.min(g.soldiers, Math.max(1, Math.round(g.soldiers * lossRate)));
+        g.soldiers = Math.max(0, g.soldiers - lost);
+      }
+      // RS-0007: AI skirmishes also inflict general HP damage (especially once soldiers are gone)
+      // so AI-vs-AI base sieges can injure/defeat defenders in finite rounds instead of looping forever.
+      const hpDmgRatio = hadSoldiers
+        ? lossRate * chipFactor
+        : clamp(exposedBase + lossRate * 0.85, exposedBase, 0.85);
+      const hpDmg = Math.max(12, Math.round((g.maxHp || 240) * hpDmgRatio));
+      g.hp = Math.max(0, (g.hp ?? g.maxHp ?? 240) - hpDmg);
       g.xp += 18;
+      if (g.hp <= 0) {
+        g.status = 'injured';
+        g.injuryDays = TUNING.growth.protagonistInjuryDays;
+        g.hp = Math.round((g.maxHp || 240) * 0.35);
+      }
     }
   };
 
@@ -672,13 +890,23 @@ function resolveAiSkirmish(state, sqA, sqB) {
   const intentA = sqA.skirmishIntent || captureSquadPushIntent(state, sqA, sqB);
   const intentB = sqB.skirmishIntent || captureSquadPushIntent(state, sqB, sqA);
 
-  // RS-0004 Req 3: AI base defender evaluates retreat by personality & intelligence
+  // RS-0004 Req 3 & RS-0007: AI base defender evaluates retreat by personality & intelligence
+  // using true squad capacity (so a 0-soldier squad does not appear at 100% strength!)
   const pickCommander = (sq) => {
     for (const gid of sq.generalIds) {
       const g = state.generals[gid];
       if (g && g.status === 'alive') return g;
     }
     return null;
+  };
+  const computeSquadCapacity = (sq) => {
+    let cap = 0;
+    for (const gid of sq.generalIds) {
+      const g = state.generals[gid];
+      if (!g || g.status === 'dead') continue;
+      cap += 1 + (TROOP_TYPES[g.troopType]?.maxCount || 10);
+    }
+    return Math.max(1, cap);
   };
   const visSnap = computeFieldVisionSnapshot(state);
   const skirmishX = (sqA.x + sqB.x) * 0.5;
@@ -689,10 +917,11 @@ function resolveAiSkirmish(state, sqA, sqB) {
   let retreatB = false;
   if (intentA.isBaseDefending && aliveA > 0 && aliveB > 0) {
     const cmdA = pickCommander(sqA);
+    const refInitA = Math.max(sqA.skirmishInitialAlive || aliveA, computeSquadCapacity(sqA));
     const evalA = evaluateBaseDefenseRetreat({
       commander: cmdA,
       aliveCount: aliveA,
-      initialCount: sqA.skirmishInitialAlive || aliveA,
+      initialCount: refInitA,
       hpRatio: cmdA ? cmdA.hp / Math.max(1, cmdA.maxHp) : 0,
       attackerAlive: aliveB,
     });
@@ -705,10 +934,11 @@ function resolveAiSkirmish(state, sqA, sqB) {
   }
   if (intentB.isBaseDefending && aliveB > 0 && aliveA > 0) {
     const cmdB = pickCommander(sqB);
+    const refInitB = Math.max(sqB.skirmishInitialAlive || aliveB, computeSquadCapacity(sqB));
     const evalB = evaluateBaseDefenseRetreat({
       commander: cmdB,
       aliveCount: aliveB,
-      initialCount: sqB.skirmishInitialAlive || aliveB,
+      initialCount: refInitB,
       hpRatio: cmdB ? cmdB.hp / Math.max(1, cmdB.maxHp) : 0,
       attackerAlive: aliveA,
     });
@@ -736,6 +966,13 @@ function resolveAiSkirmish(state, sqA, sqB) {
   sqB.skirmishIntent = null;
   sqA.skirmishInitialAlive = null;
   sqB.skirmishInitialAlive = null;
+
+  // RS-0007: If either AI squad was wiped out in the skirmish, regroup it safely off any besieged base
+  for (const sq of [sqA, sqB]) {
+    if (getSquadAliveCount(state, sq).generals === 0) {
+      regroupWipedSquad(state, sq);
+    }
+  }
 
   if (skirmishInVision) {
     const winner = aliveA >= aliveB ? sqA : sqB;
@@ -895,9 +1132,11 @@ export function stepFieldSim(state, rawDt, callbacks = {}) {
           const sq = g.squadId ? state.squads[g.squadId] : null;
           if (sq && wipedSquadIds.has(sq.id)) {
             const curBase = findNearestBase(state, sq.x, sq.y, TUNING.field.baseInteractRadius);
-            const onOwnBase = Boolean(curBase && curBase.owner === sq.factionId);
-            if (!onOwnBase) {
-              const regroupBase = findFactionRegroupBase(state, sq.factionId);
+            const onSafeOwnBase = Boolean(
+              curBase && curBase.owner === sq.factionId && !isBaseUnderSiege(state, curBase)
+            );
+            if (!onSafeOwnBase) {
+              const regroupBase = findFactionRegroupBase(state, sq.factionId, { avoidUnderSiege: true });
               if (regroupBase) {
                 sq.x = regroupBase.x;
                 sq.y = regroupBase.y;
@@ -909,7 +1148,9 @@ export function stepFieldSim(state, rawDt, callbacks = {}) {
                 sq.vx = 0;
                 sq.vy = 0;
               } else if (!sq.isPlayerSquad && !g.isProtagonist) {
-                // Faction owns 0 bases: do not materialize an enemy squad inside non-owned territory
+                // RS-0006 & RS-0007: Faction owns 0 unbesieged bases (all bases lost or last base
+                // currently under siege/capture): defer AI recovery so it never re-materializes
+                // on top of an attacker capturing the last base!
                 g.injuryDays = 1;
                 continue;
               }
@@ -928,11 +1169,12 @@ export function stepFieldSim(state, rawDt, callbacks = {}) {
       }
     }
 
-    // Garrison recovery for stationed squads
+    // Garrison recovery for stationed squads (skip bases actively under siege)
     for (const sq of Object.values(state.squads)) {
       if (!sq.stationedBaseId) continue;
       const b = state.bases[sq.stationedBaseId];
       if (!b || b.owner !== sq.factionId) continue;
+      if (isBaseUnderSiege(state, b)) continue;
       for (const gid of sq.generalIds) {
         const g = state.generals[gid];
         if (!g || g.status !== 'alive') continue;
@@ -952,15 +1194,24 @@ export function stepFieldSim(state, rawDt, callbacks = {}) {
 
   // 1) AI thinking & movement
   for (const squad of allSquads) {
+    if ((squad.retreatCooldownSec || 0) > 0) {
+      squad.retreatCooldownSec = Math.max(0, squad.retreatCooldownSec - dt);
+      if (squad.retreatCooldownSec <= 0) {
+        squad.retreatedFromBaseId = null;
+      }
+    }
+
     const alive = getSquadAliveCount(state, squad);
-    if (alive.generals <= 0) continue;
+    if (alive.generals <= 0) {
+      if (squad.inSkirmishWith) cancelAiSkirmish(state, squad);
+      continue;
+    }
 
     // If locked in AI-vs-AI skirmish, tick skirmish timer
     if (squad.inSkirmishWith) {
       const opp = state.squads[squad.inSkirmishWith];
-      if (!opp || getSquadAliveCount(state, opp).generals <= 0) {
-        squad.inSkirmishWith = null;
-        squad.skirmishTimerSec = 0;
+      if (!opp || opp.inSkirmishWith !== squad.id || getSquadAliveCount(state, opp).generals <= 0) {
+        cancelAiSkirmish(state, squad);
       } else {
         squad.vx = 0;
         squad.vy = 0;
@@ -1018,31 +1269,51 @@ export function stepFieldSim(state, rawDt, callbacks = {}) {
     }
   }
 
-  // 2) Contact detection between opposing squads (RS-0004 Req 1: no battleCooldown)
+  // 2) Contact detection between opposing squads (RS-0004 Req 1: no battleCooldown;
+  //    RS-0007: player squad can always intervene and engage an enemy even if that enemy
+  //    is currently locked in an AI-vs-AI skirmish on a base!)
   for (let i = 0; i < allSquads.length; i++) {
     const a = allSquads[i];
-    if (a.inSkirmishWith) continue;
     if (getSquadAliveCount(state, a).generals <= 0) continue;
+    const aInteractive = isInteractivePlayerSquad(state, a);
 
     for (let j = i + 1; j < allSquads.length; j++) {
       const b = allSquads[j];
       if (a.factionId === b.factionId) continue;
-      if (b.inSkirmishWith) continue;
       if (getSquadAliveCount(state, b).generals <= 0) continue;
+      const bInteractive = isInteractivePlayerSquad(state, b);
+
+      // AI-vs-AI pairs skip squads already in a skirmish; player intervention breaks enemy AI skirmish!
+      if (!aInteractive && !bInteractive && (a.inSkirmishWith || b.inSkirmishWith)) continue;
+      if (aInteractive && a.inSkirmishWith) continue;
+      if (bInteractive && b.inSkirmishWith) continue;
 
       if (dist(a.x, a.y, b.x, b.y) <= TUNING.field.contactRadius) {
-        const aInteractive = isInteractivePlayerSquad(state, a);
-        const bInteractive = isInteractivePlayerSquad(state, b);
         if (aInteractive || bInteractive) {
           const ally = aInteractive ? a : b;
           const enemy = aInteractive ? b : a;
+          const savedEnemyDefIntent =
+            enemy.inSkirmishWith && enemy.skirmishIntent?.isBaseDefending ? enemy.skirmishIntent : null;
+          if (enemy.inSkirmishWith) {
+            cancelAiSkirmish(state, enemy);
+          }
+          const enemyIntent = captureSquadPushIntent(state, enemy, ally);
+          if (!enemyIntent.isBaseDefending && savedEnemyDefIntent) {
+            const defB = findNearestBase(state, enemy.x, enemy.y, TUNING.field.baseInteractRadius);
+            if (defB && defB.owner === enemy.factionId) {
+              enemyIntent.isBaseDefending = true;
+              enemyIntent.defendingBaseId = defB.id;
+              enemyIntent.intent = 0;
+              enemyIntent.isMoving = false;
+            }
+          }
           events.battleTrigger = {
             allySquadId: ally.id,
             enemySquadId: enemy.id,
             locationX: (ally.x + enemy.x) * 0.5,
             locationY: (ally.y + enemy.y) * 0.5,
             allyIntent: captureSquadPushIntent(state, ally, enemy),
-            enemyIntent: captureSquadPushIntent(state, enemy, ally),
+            enemyIntent,
           };
           return events;
         } else {
