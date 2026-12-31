@@ -65,6 +65,7 @@ export function mountFieldScreen(root, app) {
 
         <div class="field-hud-bottom">
           <div class="log-box" id="field-log-box"></div>
+          <div class="intel-box" id="field-intel-box" aria-label="家臣・密偵報告"></div>
         </div>
       </div>
     </section>
@@ -221,6 +222,34 @@ export function mountFieldScreen(root, app) {
       .map((item) => `<div class="log-item ${item.kind || ''}">[第${item.day}日] ${item.text}</div>`)
       .join('');
     setHtmlIfChanged(logBox, logHtml);
+
+    // Delayed & vague retainer / spy reports feed (Req 3)
+    const intelBox = root.querySelector('#field-intel-box');
+    if (intelBox) {
+      const reports = state.intel?.reports || [];
+      const pendingCount = state.intel?.pendingReports?.length || 0;
+      const isKing = state.mode === 'king';
+      const headerLabel = isKing ? '密偵・家臣報告網（王様）' : '家臣の伝令・噂';
+      const itemsHtml = reports.length
+        ? reports
+            .slice(0, 4)
+            .map(
+              (r) =>
+                `<div class="intel-item" data-report-id="${r.id}">
+                  <span class="intel-meta">[第${r.deliveredDay ?? r.createdDay}日 / 遅延約${Math.round(r.delaySec)}秒]</span> ${r.text}
+                </div>`
+            )
+            .join('')
+        : `<div class="muted" style="font-size:11px;">遠方からの伝令待ち…（視界外の状況は遅れて大雑把に届きます）</div>`;
+      setHtmlIfChanged(
+        intelBox,
+        `<div class="intel-header">
+           <strong>${headerLabel}</strong>
+           <span class="badge ${isKing ? 'badge-gold' : ''}">${pendingCount > 0 ? `伝令移動中 ${pendingCount}` : `受信 ${reports.length}`}</span>
+         </div>
+         <div class="intel-list">${itemsHtml}</div>`
+      );
+    }
   };
   updateHud();
 

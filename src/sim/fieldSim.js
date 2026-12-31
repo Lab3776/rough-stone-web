@@ -12,7 +12,8 @@ import { computeSoldierStatsForGeneral } from '../core/stats.js';
 import { processPeriodicIncome } from './domesticSim.js';
 import { stepProtagonistDaily, checkLordOrderCompletion } from './protagonistSim.js';
 import { evaluateBaseDefenseRetreat } from './defenseRetreat.js';
-import { updateFieldVisionMemory, isPointInFieldVision } from './visionSim.js';
+import { computeFieldVisionSnapshot, updateFieldVisionMemory, isPointInFieldVision } from './visionSim.js';
+import { enqueueDistantIntelEvent, stepIntelReports } from './intelSim.js';
 
 export function dist(x1, y1, x2, y2) {
   return Math.hypot(x2 - x1, y2 - y1);
@@ -667,6 +668,11 @@ function resolveAiSkirmish(state, sqA, sqB) {
     }
     return null;
   };
+  const visSnap = computeFieldVisionSnapshot(state);
+  const skirmishX = (sqA.x + sqB.x) * 0.5;
+  const skirmishY = (sqA.y + sqB.y) * 0.5;
+  const skirmishInVision = isPointInFieldVision(visSnap, skirmishX, skirmishY);
+
   let retreatA = false;
   let retreatB = false;
   if (intentA.isBaseDefending && aliveA > 0 && aliveB > 0) {
@@ -680,7 +686,9 @@ function resolveAiSkirmish(state, sqA, sqB) {
     });
     if (evalA.shouldRetreat) {
       retreatA = true;
-      pushLog(state, `【拠点撤退】${sqA.name}（${evalA.commanderName}）は戦力温存のため拠点から撤退した！`, 'warn');
+      if (skirmishInVision) {
+        pushLog(state, `【拠点撤退】${sqA.name}（${evalA.commanderName}）は戦力温存のため拠点から撤退した！`, 'warn');
+      }
     }
   }
   if (intentB.isBaseDefending && aliveB > 0 && aliveA > 0) {
@@ -694,7 +702,9 @@ function resolveAiSkirmish(state, sqA, sqB) {
     });
     if (evalB.shouldRetreat) {
       retreatB = true;
-      pushLog(state, `【拠点撤退】${sqB.name}（${evalB.commanderName}）は戦力温存のため拠点から撤退した！`, 'warn');
+      if (skirmishInVision) {
+        pushLog(state, `【拠点撤退】${sqB.name}（${evalB.commanderName}）は戦力温存のため拠点から撤退した！`, 'warn');
+      }
     }
   }
 
@@ -715,9 +725,20 @@ function resolveAiSkirmish(state, sqA, sqB) {
   sqA.skirmishInitialAlive = null;
   sqB.skirmishInitialAlive = null;
 
-  const winner = aliveA >= aliveB ? sqA : sqB;
-  const loser = aliveA >= aliveB ? sqB : sqA;
-  pushLog(state, `【各地の戦況】${winner.name}（残${Math.max(aliveA, aliveB)}）と ${loser.name}（残${Math.min(aliveA, aliveB)}）が交戦！`, 'warn');
+  if (skirmishInVision) {
+    const winner = aliveA >= aliveB ? sqA : sqB;
+    const loser = aliveA >= aliveB ? sqB : sqA;
+    pushLog(state, `【視認・交戦】${winner.name}（残${Math.max(aliveA, aliveB)}）と ${loser.name}（残${Math.min(aliveA, aliveB)}）が交戦！`, 'warn');
+  } else {
+    enqueueDistantIntelEvent(state, visSnap, {
+      kind: 'skirmish',
+      subjectKey: `skirmish_${[sqA.id, sqB.id].sort().join('_')}`,
+      x: skirmishX,
+      y: skirmishY,
+      factionAId: sqA.factionId,
+      factionBId: sqB.factionId,
+    });
+  }
 }
 
 function stepBaseCaptures(state, dt, callbacks, visionSnapshot) {
@@ -756,6 +777,17 @@ function stepBaseCaptures(state, dt, callbacks, visionSnapshot) {
             `【拠点制圧】${facName}（${capturingSquad.name}）が「${base.name}」を制圧！`,
             facId === state.playerFactionId ? 'good' : 'danger'
           );
+        } else {
+          enqueueDistantIntelEvent(state, visionSnapshot, {
+            kind: 'base_captured',
+            subjectKey: `base_cap_${base.id}`,
+            x: base.x,
+            y: base.y,
+            baseId: base.id,
+            baseName: base.name,
+            factionId: facId,
+            bypassCooldown: true,
+          });
         }
         if (callbacks.onBaseCaptured) {
           callbacks.onBaseCaptured(state, base, facId, prevOwner, capturingSquad, inVision);
@@ -972,16 +1004,31 @@ export function stepFieldSim(state, rawDt, callbacks = {}) {
           b.inSkirmishWith = a.id;
           a.skirmishTimerSec = 0;
           b.skirmishTimerSec = 0;
-          pushLog(state, `【各地で交戦】${a.name} と ${b.name} が激突！`, 'warn');
+          const skVis = computeFieldVisionSnapshot(state);
+          const midX = (a.x + b.x) * 0.5;
+          const midY = (a.y + b.y) * 0.5;
+          if (isPointInFieldVision(skVis, midX, midY)) {
+            pushLog(state, `【視認・交戦】${a.name} と ${b.name} が激突！`, 'warn');
+          } else {
+            enqueueDistantIntelEvent(state, skVis, {
+              kind: 'skirmish',
+              subjectKey: `skirmish_${[a.id, b.id].sort().join('_')}`,
+              x: midX,
+              y: midY,
+              factionAId: a.factionId,
+              factionBId: b.factionId,
+            });
+          }
         }
       }
     }
   }
 
-  // 3) Update field vision memory, then autonomous & player base captures
+  // 3) Update field vision memory, autonomous & player base captures, delayed intel reports
   const visionSnapshot = updateFieldVisionMemory(state);
   stepBaseCaptures(state, dt, callbacks, visionSnapshot);
-  updateFieldVisionMemory(state);
+  const postVision = updateFieldVisionMemory(state);
+  stepIntelReports(state, dt, postVision);
   checkLordOrderCompletion(state);
 
   // 4) End conditions check (Protagonist Death or Unification)

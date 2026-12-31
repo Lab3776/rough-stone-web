@@ -462,22 +462,49 @@ html, body {
 .log-item.warn { color: #ffd070; }
 .log-item.danger { color: #ff8e99; }
 .log-item.good { color: #7ef3b0; }
+.log-item.intel { color: #d8c7ff; }
 
-.minimap-wrap {
-  background: rgba(13, 19, 31, 0.9);
-  border: 1px solid var(--border-accent);
+.intel-box {
+  width: min(360px, 44vw);
+  max-height: 124px;
+  overflow-y: auto;
+  background: rgba(20, 18, 34, 0.9);
+  border: 1px solid rgba(196, 166, 255, 0.45);
   border-radius: 10px;
-  padding: 5px;
+  padding: 7px 10px;
+  font-size: 11px;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.intel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #ebdfff;
+  border-bottom: 1px solid rgba(196, 166, 255, 0.28);
+  padding-bottom: 3px;
+}
+
+.intel-list {
   display: flex;
   flex-direction: column;
   gap: 3px;
 }
 
-.minimap-wrap canvas {
-  display: block;
-  border-radius: 6px;
-  cursor: pointer;
-  touch-action: none;
+.intel-item {
+  color: #e2d4ff;
+  border-bottom: 1px solid rgba(130, 110, 185, 0.22);
+  padding-bottom: 2px;
+}
+
+.intel-meta {
+  color: #9eb0cf;
+  font-size: 10px;
 }
 
 /* Battle HUD & Mobile Legends Controls */
@@ -1088,10 +1115,16 @@ select.ui-select {
     height: 52px;
   }
   .log-box {
-    width: min(260px, 50vw);
-    max-height: 56px;
+    width: min(260px, 46vw);
+    max-height: 62px;
     font-size: 10.5px;
     padding: 5px 8px;
+  }
+  .intel-box {
+    width: min(260px, 48vw);
+    max-height: 68px;
+    font-size: 10px;
+    padding: 5px 7px;
   }
   .toast-container {
     top: auto;

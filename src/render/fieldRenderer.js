@@ -16,6 +16,7 @@ import {
   isSquadVisibleOnField,
   updateFieldVisionMemory,
 } from '../sim/visionSim.js';
+import { getActiveRumorMarkers } from '../sim/intelSim.js';
 
 const TREES = [];
 // Deterministic scenic forest clusters
@@ -149,6 +150,10 @@ export class FieldRenderer {
     const allyGhosts = getActiveAllyGhosts(state, snapshot);
     this._drawAllyGhosts(ctx, allyGhosts);
 
+    // Req 3: Draw faint rough-area rumor ripples for delivered retainer/spy reports (never exact coords)
+    const rumorMarkers = getActiveRumorMarkers(state);
+    this._drawRumorMarkers(ctx, rumorMarkers, snapshot);
+
     ctx.restore();
 
     const anchorScreen = this.worldToScreen(snapshot.anchorX, snapshot.anchorY);
@@ -162,6 +167,7 @@ export class FieldRenderer {
       visionSources: snapshot.sources.map((s) => ({ ...s })),
       linkedAllyIds: [...snapshot.linkedAllyIds],
       allyGhosts: allyGhosts.map((g) => ({ ...g })),
+      rumorMarkers: rumorMarkers.map((r) => ({ ...r })),
       visibleSquadIds: squadVisibility.visibleSquadIds,
       hiddenSquadIds: squadVisibility.hiddenSquadIds,
       visibleEnemySquadIds: squadVisibility.visibleEnemySquadIds,
@@ -280,6 +286,32 @@ export class FieldRenderer {
       ctx.fillStyle = '#cce8ff';
       ctx.textAlign = 'center';
       ctx.fillText(tag, g.x, g.y - 48);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  _drawRumorMarkers(ctx, markers, snapshot) {
+    if (!markers || !markers.length) return;
+    const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.005);
+    ctx.save();
+    ctx.translate(-this.camera.x, -this.camera.y);
+    for (const m of markers) {
+      if (isPointInFieldVision(snapshot, m.x, m.y)) continue;
+      ctx.save();
+      ctx.globalAlpha = m.alpha;
+      const rad = 28 + pulse * 14;
+      ctx.strokeStyle = m.kind === 'base_attack' ? '#ff9f59' : '#f6c453';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath();
+      ctx.arc(m.x, m.y, rad, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = 'bold 14px "Segoe UI", sans-serif';
+      ctx.fillStyle = m.kind === 'base_attack' ? '#ffc28a' : '#ffe49e';
+      ctx.textAlign = 'center';
+      ctx.fillText('?', m.x, m.y + 5);
       ctx.restore();
     }
     ctx.restore();

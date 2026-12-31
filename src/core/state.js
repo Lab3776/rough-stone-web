@@ -7,6 +7,7 @@ import { TUNING } from '../config/tuning.js';
 import { FACTIONS, BASES, GENERALS_TEMPLATE, TROOP_TYPES, RANKS } from '../data/worldData.js';
 import { syncGeneralDerivedStats } from './stats.js';
 import { createInitialVisionState, updateFieldVisionMemory } from '../sim/visionSim.js';
+import { createInitialIntelState } from '../sim/intelSim.js';
 
 export function cloneData(obj) {
   return JSON.parse(JSON.stringify(obj));
@@ -199,6 +200,7 @@ export function createInitialState(mode = 'protagonist') {
     uiHintsSeen: false,
     sfxMuted: false,
     vision: createInitialVisionState(),
+    intel: createInitialIntelState(),
   };
 
   // Seed initial vision memory ONLY for bases currently inside starting vision

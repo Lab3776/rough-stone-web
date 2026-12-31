@@ -277,6 +277,41 @@ export const TUNING = {
     allyLinkRange: 420,             // px from player anchor squad to maintain vision sharing
     fieldAllyRadius: 240,           // px vision radius contributed by each linked allied squad
     allyGhostFadeSec: 14.0,         // game-seconds for an unlinked ally's last-seen marker to fade out
+    // Req 3: Delayed & vague reports from retainers/spies (higher volume & rough quality in King mode)
+    reports: {
+      maxStoredReports: 24,
+      rumorMarkerDurationSec: 18.0, // faint rough-area rumor pulse after report delivery
+      protagonist: {
+        pollIntervalSec: 5.5,       // game-seconds between periodic distant scouting checks
+        movementReportChance: 0.45, // lower volume for a frontline officer
+        eventReportChance: 0.78,    // distant base attacks / captures / skirmishes
+        maxPerPoll: 1,
+        baseDelaySec: 4.5,          // courier travel base delay (game-seconds)
+        delayPer1000Px: 4.2,        // extra delay per 1000px distance
+        minDelaySec: 4.0,
+        maxDelaySec: 12.0,
+        areaJitterPx: 95,           // wide rumor jitter (never exact coordinates)
+        cooldownSameSubjectSec: 14.0,
+        includeFaction: false,
+        includeRoughScale: false,
+        includeDestHint: false,
+      },
+      king: {
+        pollIntervalSec: 2.6,       // ~2x more frequent spy & retainer reports
+        movementReportChance: 0.92, // spy network reliably reports distant movements
+        eventReportChance: 0.98,    // nearly all distant base threats/captures reported
+        maxPerPoll: 2,
+        baseDelaySec: 2.6,          // faster relay couriers (still clearly delayed)
+        delayPer1000Px: 2.6,
+        minDelaySec: 2.5,
+        maxDelaySec: 7.5,
+        areaJitterPx: 60,           // rough area indicator (still never exact position)
+        cooldownSameSubjectSec: 8.0,
+        includeFaction: true,       // identifies enemy faction
+        includeRoughScale: true,    // qualitative scale (小規模/中規模/大軍 — never exact count)
+        includeDestHint: true,      // rough destination area hint
+      },
+    },
   },
 
   // --------------------------------------------------------------------------
