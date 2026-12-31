@@ -11,6 +11,7 @@ import { getSquadAliveCount } from '../core/state.js';
 import {
   computeFieldVisionSnapshot,
   ensureVisionState,
+  getActiveAllyGhosts,
   isPointInFieldVision,
   isSquadVisibleOnField,
   updateFieldVisionMemory,
@@ -103,6 +104,7 @@ export class FieldRenderer {
     this._drawTerrain(ctx, state);
     this._drawRoads(ctx, state);
     const renderedBaseStates = this._drawBases(ctx, state, snapshot);
+    this._drawAllyLinks(ctx, state, snapshot);
     this._drawMarchLines(ctx, state, snapshot);
     const squadVisibility = this._drawSquads(ctx, state, snapshot);
 
@@ -143,6 +145,10 @@ export class FieldRenderer {
     // Fog of War overlay in screen space (terrain & map base landmarks show faintly underneath)
     this._drawFogOfWar(ctx, viewW, viewH, snapshot);
 
+    // Req 2: Draw fading last-seen ghosts for allied squads that drifted out of vision link
+    const allyGhosts = getActiveAllyGhosts(state, snapshot);
+    this._drawAllyGhosts(ctx, allyGhosts);
+
     ctx.restore();
 
     const anchorScreen = this.worldToScreen(snapshot.anchorX, snapshot.anchorY);
@@ -155,6 +161,7 @@ export class FieldRenderer {
       anchorScreen: { x: Number(anchorScreen.x.toFixed(2)), y: Number(anchorScreen.y.toFixed(2)) },
       visionSources: snapshot.sources.map((s) => ({ ...s })),
       linkedAllyIds: [...snapshot.linkedAllyIds],
+      allyGhosts: allyGhosts.map((g) => ({ ...g })),
       visibleSquadIds: squadVisibility.visibleSquadIds,
       hiddenSquadIds: squadVisibility.hiddenSquadIds,
       visibleEnemySquadIds: squadVisibility.visibleEnemySquadIds,
@@ -210,6 +217,71 @@ export class FieldRenderer {
       ctx.stroke();
     }
     ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  _drawAllyLinks(ctx, state, snapshot) {
+    if (!snapshot.linkedAllyIds.length) return;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(110, 232, 185, 0.36)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 6]);
+    for (const aid of snapshot.linkedAllyIds) {
+      const sq = state.squads[aid];
+      if (!sq) continue;
+      ctx.beginPath();
+      ctx.moveTo(snapshot.anchorX, snapshot.anchorY);
+      ctx.lineTo(sq.x, sq.y);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  _drawAllyGhosts(ctx, ghosts) {
+    if (!ghosts || !ghosts.length) return;
+    ctx.save();
+    ctx.translate(-this.camera.x, -this.camera.y);
+    for (const g of ghosts) {
+      ctx.save();
+      ctx.globalAlpha = g.alpha;
+
+      // Dashed fading ground ring at last known position
+      ctx.strokeStyle = '#7ec8ff';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.ellipse(g.x, g.y + 4, 22, 10, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Faded sprite silhouette at last seen spot (never updates to live pos!)
+      this.atlas.drawSprite(
+        ctx,
+        g.spriteKey,
+        'front',
+        '#7ec8ff',
+        g.x,
+        g.y + 6,
+        50,
+        false,
+        false
+      );
+
+      // Subtle label noting last seen location
+      const tag = `最終確認: ${g.name}`;
+      ctx.font = 'bold 10.5px "Segoe UI", sans-serif';
+      const w = Math.max(66, ctx.measureText(tag).width + 10);
+      ctx.fillStyle = 'rgba(13, 19, 31, 0.82)';
+      ctx.fillRect(g.x - w / 2, g.y - 60, w, 16);
+      ctx.strokeStyle = 'rgba(126, 200, 255, 0.7)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(g.x - w / 2, g.y - 60, w, 16);
+      ctx.fillStyle = '#cce8ff';
+      ctx.textAlign = 'center';
+      ctx.fillText(tag, g.x, g.y - 48);
+      ctx.restore();
+    }
     ctx.restore();
   }
 
@@ -556,7 +628,8 @@ export class FieldRenderer {
       const faction = state.factions[sq.factionId];
       const stBase = sq.stationedBaseId ? state.bases[sq.stationedBaseId] : null;
       const isDefendingBase = Boolean(stBase && stBase.owner === sq.factionId && sq.targetX === null && sq.targetY === null);
-      const tag = `${isAnchor ? '★' : ''}${isDefendingBase ? '🛡' : ''}${alive.total}人`;
+      const isLinkedAlly = isAlly && !isAnchor && snapshot.linkedAllyIds.includes(sq.id);
+      const tag = `${isAnchor ? '★' : isLinkedAlly ? '◎' : ''}${isDefendingBase ? '🛡' : ''}${alive.total}人`;
       ctx.font = 'bold 11px "Segoe UI", sans-serif';
       const w = Math.max(46, ctx.measureText(tag).width + 12);
       ctx.fillStyle = 'rgba(13, 19, 31, 0.88)';

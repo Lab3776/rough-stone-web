@@ -155,6 +155,8 @@ export function mountFieldScreen(root, app) {
              </div>`
           : '';
 
+      const linkedCount = state.vision?.linkedAllyIds?.length || 0;
+      const linkText = linkedCount > 0 ? `視界連携: ${linkedCount}部隊` : '視界連携: なし（単独）';
       setHtmlIfChanged(sqBox, `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
           <strong>${sq.name}</strong>
@@ -163,7 +165,7 @@ export function mountFieldScreen(root, app) {
         <div class="muted" style="margin-top:3px;font-size:11px;">
           Lv.${pSum.level} (${pSum.xp}/${pSum.nextXp}XP) [戦/盾] 装備${eqCount}/${TUNING.domestic.equipmentMaxSlots} / <strong style="color:${pSum.status === 'alive' ? '#89f3b4' : '#ff8a96'}">${pSum.statusLabel}</strong><br>
           主君:${pSum.lordName} / 忠誠:${pSum.loyalty} / 功績:${pSum.merit} / 評価:${pSum.evaluation}${pSum.nextEval ? ` (昇進目安${pSum.nextEval})` : ''}<br>
-          ${stationed ? `滞在: ${stationed.name}` : '野外行軍中'}
+          ${stationed ? `滞在: ${stationed.name}` : '野外行軍中'} / <span id="hud-vision-link" style="color:${linkedCount > 0 ? '#7ef3b0' : '#9eb0cf'};">${linkText}</span>
         </div>
         ${allocHudHtml}
         ${healHtml}

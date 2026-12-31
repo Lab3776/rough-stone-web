@@ -1,7 +1,8 @@
 // ============================================================================
 // Rough Stone - Vision & Fog of War Simulation (Pure Logic, No DOM/Canvas)
 // RS-0005: Player-only knowledge, player-centered camera anchor (Protagonist
-// or King), field vision circles, stale remembered base intel.
+// or King), field vision circles, allied vision sharing & last-seen ghosts,
+// stale remembered base intel.
 // ============================================================================
 
 import { TUNING } from '../config/tuning.js';
@@ -38,7 +39,6 @@ export function getFieldCameraAnchorSquad(state) {
   if (charGen?.squadId && state.squads[charGen.squadId]) {
     return state.squads[charGen.squadId];
   }
-  // Fallback: player squad or first alive allied squad
   const playerSq = Object.values(state.squads).find(
     (s) => s.isPlayerSquad && s.factionId === state.playerFactionId && getSquadAliveCount(state, s).generals > 0
   );
@@ -54,9 +54,9 @@ export function getFieldCameraAnchorSquad(state) {
 
 export function createInitialVisionState() {
   return {
-    knownBases: {}, // baseId -> { owner, garrisonStatus, defendingSquadName, lastSeenDay, lastSeenSec }
+    knownBases: {}, // baseId -> { owner, garrisonCount, hasDefender, defendingSquadName, lastSeenDay, lastSeenSec }
     linkedAllyIds: [],
-    allyLastSeen: {}, // squadId -> { squadId, name, x, y, seenAtSec, seenDay, spriteKey }
+    allyLastSeen: {}, // squadId -> { squadId, name, x, y, seenAtSec, seenDay, spriteKey, linked }
   };
 }
 
@@ -77,14 +77,17 @@ export function ensureVisionState(state) {
 }
 
 /**
- * Computes active field vision circles for the player.
- * Req 1: Player anchor squad's own vision circle.
- * (Req 2 will extend this with nearby linked allied squads.)
+ * Computes active field vision circles for the player:
+ * - Req 1: Player anchor squad's own vision circle (fieldPlayerRadius).
+ * - Req 2: Nearby coordinated allied squads within allyLinkRange contribute
+ *          their own vision circle (fieldAllyRadius).
  */
 export function computeFieldVisionSnapshot(state) {
   ensureVisionState(state);
   const anchor = getFieldCameraAnchorSquad(state);
   const sources = [];
+  const linkedAllyIds = [];
+
   if (anchor) {
     sources.push({
       squadId: anchor.id,
@@ -93,13 +96,35 @@ export function computeFieldVisionSnapshot(state) {
       radius: TUNING.vision.fieldPlayerRadius,
       kind: 'player',
     });
+
+    const linkRange = TUNING.vision.allyLinkRange ?? 420;
+    const allyRadius = TUNING.vision.fieldAllyRadius ?? 240;
+
+    for (const sq of Object.values(state.squads || {})) {
+      if (sq.id === anchor.id) continue;
+      if (sq.factionId !== state.playerFactionId) continue;
+      if (getSquadAliveCount(state, sq).generals <= 0) continue;
+
+      const d = dist(anchor.x, anchor.y, sq.x, sq.y);
+      if (d <= linkRange) {
+        linkedAllyIds.push(sq.id);
+        sources.push({
+          squadId: sq.id,
+          x: sq.x,
+          y: sq.y,
+          radius: allyRadius,
+          kind: 'ally',
+        });
+      }
+    }
   }
+
   return {
     anchorSquadId: anchor?.id || null,
     anchorX: anchor?.x ?? TUNING.field.mapWidth * 0.5,
     anchorY: anchor?.y ?? TUNING.field.mapHeight * 0.5,
     sources,
-    linkedAllyIds: [],
+    linkedAllyIds,
   };
 }
 
@@ -116,33 +141,74 @@ export function isPointInFieldVision(snapshot, x, y) {
 /**
  * Determines whether a squad is currently visible on the field.
  * - Anchor squad: always visible.
- * - Enemy squads: visible ONLY if inside an active vision circle.
- * - Other allied squads: visible if inside an active vision circle (Req 2 adds link range).
+ * - Linked allied squads (within allyLinkRange): visible.
+ * - Unlinked allied squads & enemy squads: visible ONLY if inside an active vision circle.
  */
 export function isSquadVisibleOnField(state, snapshot, squad) {
   if (!squad) return false;
   if (snapshot?.anchorSquadId && squad.id === snapshot.anchorSquadId) return true;
+  if (
+    squad.factionId === state.playerFactionId &&
+    snapshot?.linkedAllyIds?.includes(squad.id)
+  ) {
+    return true;
+  }
   return isPointInFieldVision(snapshot, squad.x, squad.y);
 }
 
 /**
- * Updates remembered base intel (ownership & garrison status) ONLY for bases
- * currently inside active vision. Bases outside vision retain their last-confirmed
- * stale info (or remain unknown if never seen).
+ * Returns fading last-seen ghost markers for allied squads that recently lost
+ * vision link (outside allyLinkRange and outside active vision).
+ */
+export function getActiveAllyGhosts(state, snapshot) {
+  const vision = ensureVisionState(state);
+  const nowSec = state.totalElapsedSec || 0;
+  const fadeSec = TUNING.vision.allyGhostFadeSec ?? 14.0;
+  const ghosts = [];
+
+  for (const entry of Object.values(vision.allyLastSeen)) {
+    const sq = state.squads?.[entry.squadId];
+    if (!sq || sq.factionId !== state.playerFactionId || getSquadAliveCount(state, sq).generals <= 0) {
+      continue;
+    }
+    if (isSquadVisibleOnField(state, snapshot, sq)) continue;
+
+    const ageSec = Math.max(0, nowSec - (entry.seenAtSec ?? 0));
+    if (ageSec >= fadeSec) continue;
+
+    const alpha = Math.max(0, Math.min(0.75, 0.75 * (1 - ageSec / fadeSec)));
+    ghosts.push({
+      squadId: entry.squadId,
+      name: entry.name,
+      x: entry.x,
+      y: entry.y,
+      spriteKey: entry.spriteKey || 'silver_knight',
+      seenDay: entry.seenDay ?? state.day,
+      ageSec: Number(ageSec.toFixed(2)),
+      alpha: Number(alpha.toFixed(3)),
+    });
+  }
+  return ghosts;
+}
+
+/**
+ * Updates remembered base intel and allied last-seen ghost memory.
  */
 export function updateFieldVisionMemory(state) {
   const vision = ensureVisionState(state);
   const snapshot = computeFieldVisionSnapshot(state);
   vision.linkedAllyIds = snapshot.linkedAllyIds;
 
+  const nowSec = state.totalElapsedSec || 0;
+  const fadeSec = TUNING.vision.allyGhostFadeSec ?? 14.0;
   const aliveSquads = Object.values(state.squads || {}).filter(
     (s) => getSquadAliveCount(state, s).generals > 0
   );
 
+  // 1) Update remembered base ownership & garrison ONLY inside active vision
   for (const base of Object.values(state.bases || {})) {
     if (!isPointInFieldVision(snapshot, base.x, base.y)) continue;
 
-    // Determine live garrison / defender presence inside vision
     let defendingSquad = null;
     for (const sq of aliveSquads) {
       if (
@@ -160,8 +226,56 @@ export function updateFieldVisionMemory(state) {
       hasDefender: Boolean(defendingSquad),
       defendingSquadName: defendingSquad ? defendingSquad.name : null,
       lastSeenDay: state.day,
-      lastSeenSec: Number((state.totalElapsedSec || 0).toFixed(2)),
+      lastSeenSec: Number(nowSec.toFixed(2)),
     };
+  }
+
+  // 2) Track allied squads' last-seen positions & expire stale ghosts
+  const seenIds = new Set();
+  for (const sq of aliveSquads) {
+    if (sq.factionId !== state.playerFactionId || sq.id === snapshot.anchorSquadId) continue;
+    seenIds.add(sq.id);
+    const visible = isSquadVisibleOnField(state, snapshot, sq);
+    if (visible) {
+      const leaderId = sq.generalIds.find((gid) => state.generals[gid]?.status === 'alive') || sq.generalIds[0];
+      const leader = state.generals[leaderId];
+      vision.allyLastSeen[sq.id] = {
+        squadId: sq.id,
+        name: sq.name,
+        x: sq.x,
+        y: sq.y,
+        seenAtSec: nowSec,
+        seenDay: state.day,
+        spriteKey: leader?.spriteKey || 'silver_knight',
+        linked: snapshot.linkedAllyIds.includes(sq.id),
+      };
+    } else if (vision.allyLastSeen[sq.id]) {
+      vision.allyLastSeen[sq.id].linked = false;
+      const ageSec = nowSec - (vision.allyLastSeen[sq.id].seenAtSec ?? 0);
+      if (ageSec >= fadeSec) {
+        delete vision.allyLastSeen[sq.id];
+      }
+    }
+  }
+
+  // Clean up entries for dead or defected squads
+  for (const sid of Object.keys(vision.allyLastSeen)) {
+    if (!seenIds.has(sid)) {
+      delete vision.allyLastSeen[sid];
+    }
+  }
+
+  // In King mode, if selected squad lost contact/vision, return selection to the King
+  if (
+    state.mode === 'king' &&
+    snapshot.anchorSquadId &&
+    state.selectedSquadId &&
+    state.selectedSquadId !== snapshot.anchorSquadId
+  ) {
+    const selSq = state.squads[state.selectedSquadId];
+    if (!selSq || !isSquadVisibleOnField(state, snapshot, selSq)) {
+      state.selectedSquadId = snapshot.anchorSquadId;
+    }
   }
 
   return snapshot;
