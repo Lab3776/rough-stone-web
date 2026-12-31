@@ -1,7 +1,9 @@
 // ============================================================================
 // Rough Stone - 55 vs 55 Diagonal Battlefield Renderer
 // Allies (Blue outline) bottom-left -> Enemies (Red outline) top-right.
-// Draws actual cropped sprites from sprite-sheet.webp + juicy VFX & shake.
+// RS-0005 Req 4: Zoomed-in battle camera locked with Protagonist at exact
+// screen center, battle vision wider than field (410px + 75px forward bias),
+// enemies immediately visible on entry, rear/flank/off-screen shrouded in fog.
 // ============================================================================
 
 import { TUNING } from '../config/tuning.js';
@@ -20,29 +22,76 @@ for (let i = 0; i < 85; i++) {
 export class BattleRenderer {
   constructor(atlas) {
     this.atlas = atlas;
-    this.camera = { x: 180, y: 260 };
+    this.camera = { x: 0, y: 0 };
+    this.lookDir = { x: 0.85, y: -0.52 }; // default look direction: toward top-right enemies
+    this.lastFocus = { x: TUNING.battle.allySpawnOrigin.x, y: TUNING.battle.allySpawnOrigin.y };
+    this.fogCanvas = null;
+    this.fogCtx = null;
+    this.lastRenderInfo = null;
+  }
+
+  _ensureFogCanvas(w, h) {
+    if (!this.fogCanvas) {
+      this.fogCanvas = document.createElement('canvas');
+      this.fogCtx = this.fogCanvas.getContext('2d');
+    }
+    const fw = Math.max(64, Math.ceil(w));
+    const fh = Math.max(64, Math.ceil(h));
+    if (this.fogCanvas.width !== fw || this.fogCanvas.height !== fh) {
+      this.fogCanvas.width = fw;
+      this.fogCanvas.height = fh;
+    }
+    return this.fogCtx;
+  }
+
+  _computeZoom(viewW, viewH) {
+    const vCfg = TUNING.vision;
+    if (viewW < 520) return vCfg.battleZoomMobilePort ?? 0.68;
+    if (viewW < 900 || viewH < 460) return vCfg.battleZoomMobileLand ?? 0.88;
+    return vCfg.battleZoomDesktop ?? 1.12;
   }
 
   render(ctx, viewW, viewH, battle, dt) {
-    // On narrow portrait screens, gently zoom out so both ally & enemy lines stay visible
-    const zoom = viewW < 520 ? 0.72 : 1.0;
+    const vCfg = TUNING.vision;
+    const zoom = this._computeZoom(viewW, viewH);
     const effW = viewW / zoom;
     const effH = viewH / zoom;
 
-    // Camera smoothly tracks protagonist (if alive) or frontline average
-    let focusX = TUNING.battle.arenaWidth * 0.5;
-    let focusY = TUNING.battle.arenaHeight * 0.5;
     const protag = battle.protagonistUid
       ? battle.units.find((u) => u.uid === battle.protagonistUid && u.alive && !u.escaped)
       : null;
 
+    let focusX = this.lastFocus.x;
+    let focusY = this.lastFocus.y;
+
     if (protag) {
-      focusX = protag.x + 110; // slight look-ahead toward top-right enemies
-      focusY = protag.y - 60;
+      // Exact protagonist centering (zero look-ahead offset, zero clamp, zero lag)
+      focusX = protag.x;
+      focusY = protag.y;
+      this.lastFocus.x = focusX;
+      this.lastFocus.y = focusY;
+
+      // Smoothly track protagonist facing / movement direction for forward vision bias
+      const vLen = Math.hypot(protag.vx || 0, protag.vy || 0);
+      if (vLen > 12) {
+        const tx = protag.vx / vLen;
+        const ty = protag.vy / vLen;
+        const blend = Math.min(1, dt * 4.0);
+        const nx = this.lookDir.x + (tx - this.lookDir.x) * blend;
+        const ny = this.lookDir.y + (ty - this.lookDir.y) * blend;
+        const nLen = Math.hypot(nx, ny);
+        if (nLen > 0.01) {
+          this.lookDir.x = nx / nLen;
+          this.lookDir.y = ny / nLen;
+        }
+      }
+      this.camera.x = focusX - effW / 2;
+      this.camera.y = focusY - effH / 2;
     } else {
+      // Fallback after protagonist escaped or fell: gently hold/track remaining allies
       let sx = 0, sy = 0, cnt = 0;
       for (const u of battle.units) {
-        if (!u.alive || u.escaped) continue;
+        if (!u.alive || u.escaped || u.side !== 'ally') continue;
         sx += u.x;
         sy += u.y;
         cnt++;
@@ -50,31 +99,112 @@ export class BattleRenderer {
       if (cnt > 0) {
         focusX = sx / cnt;
         focusY = sy / cnt;
+        this.lastFocus.x = focusX;
+        this.lastFocus.y = focusY;
       }
+      const targetCamX = focusX - effW / 2;
+      const targetCamY = focusY - effH / 2;
+      this.camera.x += (targetCamX - this.camera.x) * Math.min(1, dt * 4.0);
+      this.camera.y += (targetCamY - this.camera.y) * Math.min(1, dt * 4.0);
     }
 
-    const maxCamX = Math.max(0, TUNING.battle.arenaWidth - effW);
-    const maxCamY = Math.max(0, TUNING.battle.arenaHeight - effH);
-    const targetCamX = Math.max(0, Math.min(maxCamX, focusX - effW / 2));
-    const targetCamY = Math.max(0, Math.min(maxCamY, focusY - effH / 2));
-    this.camera.x += (targetCamX - this.camera.x) * Math.min(1, dt * 4.5);
-    this.camera.y += (targetCamY - this.camera.y) * Math.min(1, dt * 4.5);
+    const visionRadius = vCfg.battleVisionRadius ?? 410;
+    const forwardBias = vCfg.battleVisionForwardBias ?? 75;
+    const visionCenterX = focusX + this.lookDir.x * forwardBias;
+    const visionCenterY = focusY + this.lookDir.y * forwardBias;
+    const isVisiblePos = (wx, wy) => Math.hypot(wx - visionCenterX, wy - visionCenterY) <= visionRadius;
 
     const shakeX = battle.shakeTimer > 0 ? (Math.random() - 0.5) * battle.shakeMag * 2 : 0;
     const shakeY = battle.shakeTimer > 0 ? (Math.random() - 0.5) * battle.shakeMag * 2 : 0;
 
     ctx.save();
-    ctx.fillStyle = '#3d6338';
+    ctx.fillStyle = vCfg.battleOutOfBoundsBg || '#162219';
     ctx.fillRect(0, 0, viewW, viewH);
+
+    ctx.save();
     if (zoom !== 1.0) ctx.scale(zoom, zoom);
-    ctx.translate(-Math.round(this.camera.x) + shakeX, -Math.round(this.camera.y) + shakeY);
+    ctx.translate(-this.camera.x + shakeX, -this.camera.y + shakeY);
 
     this._drawGround(ctx, battle);
-    this._drawUnits(ctx, battle);
-    this._drawProjectiles(ctx, battle);
-    this._drawEffects(ctx, battle);
-    this._drawPopups(ctx, battle);
+    const visStats = this._drawUnits(ctx, battle, isVisiblePos, viewW, viewH, zoom);
+    this._drawProjectiles(ctx, battle, isVisiblePos);
+    this._drawEffects(ctx, battle, isVisiblePos);
+    this._drawPopups(ctx, battle, isVisiblePos);
 
+    ctx.restore();
+
+    // Battle Fog of War overlay (screen space) — rear/flanks/off-screen shrouded
+    this._drawBattleFog(ctx, viewW, viewH, zoom, visionCenterX, visionCenterY, visionRadius);
+
+    ctx.restore();
+
+    const protagScreen = protag
+      ? {
+          x: Number(((protag.x - this.camera.x) * zoom).toFixed(2)),
+          y: Number(((protag.y - this.camera.y) * zoom).toFixed(2)),
+        }
+      : null;
+
+    this.lastRenderInfo = {
+      viewW,
+      viewH,
+      zoom,
+      effW: Number(effW.toFixed(1)),
+      effH: Number(effH.toFixed(1)),
+      camera: { x: Number(this.camera.x.toFixed(2)), y: Number(this.camera.y.toFixed(2)) },
+      protagWorld: protag ? { x: Number(protag.x.toFixed(2)), y: Number(protag.y.toFixed(2)) } : null,
+      protagScreen,
+      visionCenterWorld: { x: Number(visionCenterX.toFixed(1)), y: Number(visionCenterY.toFixed(1)) },
+      visionRadius,
+      forwardBias,
+      visibleEnemyUids: visStats.visibleEnemyUids,
+      hiddenEnemyUids: visStats.hiddenEnemyUids,
+      visibleOnScreenEnemyUids: visStats.visibleOnScreenEnemyUids,
+      visibleAllyCount: visStats.visibleAllyCount,
+      hiddenAllyCount: visStats.hiddenAllyCount,
+    };
+
+    return this.lastRenderInfo;
+  }
+
+  _drawBattleFog(ctx, viewW, viewH, zoom, visionCenterX, visionCenterY, visionRadius) {
+    const fCtx = this._ensureFogCanvas(viewW, viewH);
+    const darkness = TUNING.vision.battleFogDarkness ?? 0.74;
+    const feather = (TUNING.vision.battleFogFeatherPx ?? 64) * zoom;
+    const sx = (visionCenterX - this.camera.x) * zoom;
+    const sy = (visionCenterY - this.camera.y) * zoom;
+    const rScreen = visionRadius * zoom;
+
+    fCtx.save();
+    fCtx.globalCompositeOperation = 'source-over';
+    fCtx.clearRect(0, 0, viewW, viewH);
+    fCtx.fillStyle = `rgba(8, 12, 20, ${darkness})`;
+    fCtx.fillRect(0, 0, viewW, viewH);
+
+    fCtx.globalCompositeOperation = 'destination-out';
+    const rOuter = rScreen + 14;
+    const rInner = Math.max(16, rScreen - feather);
+    const grad = fCtx.createRadialGradient(sx, sy, rInner, sx, sy, rOuter);
+    grad.addColorStop(0, 'rgba(0, 0, 0, 1)');
+    grad.addColorStop(0.74, 'rgba(0, 0, 0, 0.8)');
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    fCtx.fillStyle = grad;
+    fCtx.beginPath();
+    fCtx.arc(sx, sy, rOuter, 0, Math.PI * 2);
+    fCtx.fill();
+    fCtx.restore();
+
+    ctx.drawImage(this.fogCanvas, 0, 0, viewW, viewH);
+
+    // Subtle crisp battle sight perimeter ring
+    ctx.save();
+    ctx.strokeStyle = 'rgba(220, 232, 255, 0.16)';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([8, 8]);
+    ctx.beginPath();
+    ctx.arc(sx, sy, rScreen, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
     ctx.restore();
   }
 
@@ -215,11 +345,34 @@ export class BattleRenderer {
     ctx.restore();
   }
 
-  _drawUnits(ctx, battle) {
+  _drawUnits(ctx, battle, isVisiblePos, viewW, viewH, zoom) {
     const now = performance.now();
     const sorted = battle.units.filter((u) => u.alive && !u.escaped).sort((a, b) => a.y - b.y);
+    const visibleEnemyUids = [];
+    const hiddenEnemyUids = [];
+    const visibleOnScreenEnemyUids = [];
+    let visibleAllyCount = 0;
+    let hiddenAllyCount = 0;
 
     for (const u of sorted) {
+      const visible = u.isProtagonist || isVisiblePos(u.x, u.y);
+      if (!visible) {
+        if (u.side === 'enemy') hiddenEnemyUids.push(u.uid);
+        else hiddenAllyCount++;
+        continue;
+      }
+
+      if (u.side === 'enemy') {
+        visibleEnemyUids.push(u.uid);
+        const sx = (u.x - this.camera.x) * zoom;
+        const sy = (u.y - this.camera.y) * zoom;
+        if (sx >= 12 && sx <= viewW - 12 && sy >= 12 && sy <= viewH - 12) {
+          visibleOnScreenEnemyUids.push(u.uid);
+        }
+      } else {
+        visibleAllyCount++;
+      }
+
       const outline = u.side === 'ally' ? TUNING.visuals.allyOutlineColor : TUNING.visuals.enemyOutlineColor;
       const drawH = u.isDragon
         ? TUNING.visuals.spriteDrawHeightDragon
@@ -270,7 +423,6 @@ export class BattleRenderer {
       }
 
       // Draw sprite cropped directly from sprite-sheet.webp!
-      // Flip horizontally when facing right (original sprites face left/front-left)
       const flipX = u.facingX > 0;
       this.atlas.drawSprite(
         ctx,
@@ -338,11 +490,20 @@ export class BattleRenderer {
         }
       }
     }
+
+    return {
+      visibleEnemyUids,
+      hiddenEnemyUids,
+      visibleOnScreenEnemyUids,
+      visibleAllyCount,
+      hiddenAllyCount,
+    };
   }
 
-  _drawProjectiles(ctx, battle) {
+  _drawProjectiles(ctx, battle, isVisiblePos) {
     ctx.save();
     for (const p of battle.projectiles) {
+      if (!isVisiblePos(p.x, p.y)) continue;
       const ang = Math.atan2(p.ty - p.y, p.tx - p.x);
       ctx.save();
       ctx.translate(p.x, p.y);
@@ -378,9 +539,12 @@ export class BattleRenderer {
     ctx.restore();
   }
 
-  _drawEffects(ctx, battle) {
+  _drawEffects(ctx, battle, isVisiblePos) {
     ctx.save();
     for (const e of battle.effects) {
+      const ex = e.x ?? e.x1 ?? 0;
+      const ey = e.y ?? e.y1 ?? 0;
+      if (!isVisiblePos(ex, ey)) continue;
       const t = Math.max(0, e.life / e.maxLife);
       ctx.globalAlpha = t;
       if (e.type === 'ring') {
@@ -428,10 +592,11 @@ export class BattleRenderer {
     ctx.restore();
   }
 
-  _drawPopups(ctx, battle) {
+  _drawPopups(ctx, battle, isVisiblePos) {
     ctx.save();
     ctx.textAlign = 'center';
     for (const p of battle.popups) {
+      if (!isVisiblePos(p.x, p.y)) continue;
       const alpha = Math.min(1, (p.life / p.maxLife) * 1.4);
       ctx.globalAlpha = alpha;
       const sz = Math.round(13 * p.scale);

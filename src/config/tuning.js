@@ -85,9 +85,9 @@ export const TUNING = {
   battle: {
     arenaWidth: 1600,
     arenaHeight: 1000,
-    // Allies spawn bottom-left, advance toward top-right. Enemies mirror top-right -> bottom-left.
-    allySpawnOrigin: { x: 240, y: 780 },
-    enemySpawnOrigin: { x: 1360, y: 220 },
+    // RS-0005 Req 4: Allies spawn bottom-left, enemies top-right within initial battle sight (no AoE off-vision start)
+    allySpawnOrigin: { x: 565, y: 635 },
+    enemySpawnOrigin: { x: 850, y: 490 },
     maxGeneralsPerSquad: 5,
     maxSoldiersPerGeneral: 10,  // 5 * (1 + 10) = 55 per side
     durationSec: 60,            // ~1 minute target per battle (SPEC §2)
@@ -312,6 +312,15 @@ export const TUNING = {
         includeDestHint: true,      // rough destination area hint
       },
     },
+    // Req 4: Battle vision (zoomed-in, wider than field 320px, hides off-screen/rear/reinforcements)
+    battleVisionRadius: 410,        // px (> fieldPlayerRadius 320px)
+    battleVisionForwardBias: 75,    // px forward shift along facing -> 485px ahead, 335px behind
+    battleFogFeatherPx: 64,         // soft battle fog radial edge
+    battleFogDarkness: 0.74,        // deep shroud over unseen rear/flanks/reinforcements
+    battleZoomDesktop: 1.12,        // zoomed-in feel on desktop (>= 900px)
+    battleZoomMobileLand: 0.88,     // mobile landscape zoom
+    battleZoomMobilePort: 0.68,     // mobile portrait zoom
+    battleOutOfBoundsBg: '#162219', // perimeter background outside arena so protagonist stays centered
   },
 
   // --------------------------------------------------------------------------

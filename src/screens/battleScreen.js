@@ -33,6 +33,7 @@ export function mountBattleScreen(root, app) {
   app.activeBattleSim = battle;
 
   const renderer = new BattleRenderer(app.atlas);
+  app.activeBattleRenderer = renderer;
 
   root.innerHTML = `
     <section class="panel-screen" data-screen="battle">
@@ -339,7 +340,7 @@ export function mountBattleScreen(root, app) {
     lastTs = now;
 
     stepBattleSim(battle, dt);
-    renderer.render(ctx, viewW, viewH, battle, dt);
+    const renderInfo = renderer.render(ctx, viewW, viewH, battle, dt);
 
     if (battle.defectedGenerals.length > shownDefects) {
       const latest = battle.defectedGenerals[battle.defectedGenerals.length - 1];
@@ -402,24 +403,18 @@ export function mountBattleScreen(root, app) {
       fpsAccum = 0;
     }
 
-    // Update HUD numbers (show on-field + escaped count when retreating)
-    let aField = 0, aEsc = 0, eField = 0, eEsc = 0;
+    // Update HUD numbers (RS-0005 Req 4: only show enemies currently visible inside battle vision!)
+    let aField = 0, aEsc = 0;
     for (const u of battle.units) {
-      if (!u.alive) continue;
-      if (u.side === 'ally') {
-        if (u.escaped) aEsc++;
-        else aField++;
-      } else {
-        if (u.escaped) eEsc++;
-        else eField++;
-      }
+      if (!u.alive || u.side !== 'ally') continue;
+      if (u.escaped) aEsc++;
+      else aField++;
     }
+    const visEnemyCount = renderInfo ? renderInfo.visibleEnemyUids.length : 0;
     allyCountEl.textContent = aEsc > 0
       ? `${battle.allyName}: 戦場${aField} / 離脱${aEsc}`
       : `${battle.allyName}: ${aField}体`;
-    enemyCountEl.textContent = eEsc > 0
-      ? `${battle.enemyName}: 戦場${eField} / 撤退${eEsc}`
-      : `${battle.enemyName}: ${eField}体`;
+    enemyCountEl.textContent = `${battle.enemyName}: 視認${visEnemyCount}体`;
     timerEl.textContent = `${Math.ceil(battle.timeRemaining)}秒`;
     pushFillEl.style.width = `${Math.round((battle.pushGauge + 100) * 0.5)}%`;
 
@@ -528,6 +523,7 @@ export function mountBattleScreen(root, app) {
 
   return () => {
     cancelAnimationFrame(rafId);
+    app.activeBattleRenderer = null;
     window.removeEventListener('resize', resize);
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('keyup', onKeyUp);

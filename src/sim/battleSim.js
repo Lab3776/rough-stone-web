@@ -148,7 +148,26 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
     }
 
     const n = entries.length;
+    const playerCharId =
+      state.mode === 'king'
+        ? state.factions?.[state.playerFactionId]?.rulerId
+        : state.protagonist?.generalId;
+
+    // Place player character (Protagonist or King) in the center slot of the allied formation
+    if (isAlly && n > 1) {
+      const pIdx = entries.findIndex((e) => e.gen.id === playerCharId || e.gen.isProtagonist);
+      const midIdx = Math.floor(n / 2);
+      if (pIdx >= 0 && pIdx !== midIdx) {
+        const tmp = entries[midIdx];
+        entries[midIdx] = entries[pIdx];
+        entries[pIdx] = tmp;
+      }
+    }
+
     entries.forEach(({ gen, isMock }, idx) => {
+      const isPlayerHero = Boolean(
+        isAlly && (state.mode === 'king' ? gen.id === playerCharId : gen.isProtagonist)
+      );
       const isBack = isBacklineRole(gen.primaryRole || 'fighter');
       const laneOffset = (idx - (n - 1) / 2) * (isBack ? 54 : 82);
       const roleDepthShift = isBack ? -54 : 12;
@@ -166,7 +185,7 @@ export function createBattleInstance(state, allySquadId, enemySquadId, options =
         side, // 'ally' | 'enemy'
         originalSide: side,
         isGeneral: true,
-        isProtagonist: Boolean(gen.isProtagonist && isAlly),
+        isProtagonist: isPlayerHero,
         isMock,
         generalId: gen.id,
         name: gen.name,
